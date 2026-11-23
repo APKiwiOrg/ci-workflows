@@ -61,6 +61,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
+        id: setup-node
         if: env.RUN_SITE == 'true' || env.RUN_SQL == 'true' || inputs.full
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -146,6 +147,15 @@ jobs:
           VITE_CLOUDFLARE_ANALYTICS_TOKEN: ${{ needs.config.outputs.analytics == 'cloudflare' && inputs.analytics-test-token || '' }}
         run: npm run test:e2e
 
+      # A catalog site's importer is its own package with its own lockfile and tests. Its adapter is site code the
+      # weekly import runs, so its tests run with the site segment. The stage follows the browser stage and runs
+      # after an earlier test failure too, so one run reports both.
+      - name: 'Test: importer'
+        if: ${{ !cancelled() && env.RUN_SITE == 'true' && steps.setup-node.outcome == 'success' && hashFiles('importer/package.json') != '' }}
+        run: |
+          npm ci --prefix importer --ignore-scripts
+          npm test --prefix importer
+
       # Production dependencies fail at high, every dependency at critical. A high advisory in dev tooling alone,
       # such as a ReDoS in a build tool's glob matcher fed only repository paths, reaches no deployed code, so it
       # waits for the weekly osv-scanner report instead of blocking every site. Critical ones, malware included,
@@ -159,8 +169,7 @@ jobs:
             npm audit --omit=dev --audit-level=high --prefix api
             npm audit --audit-level=critical --prefix api
           fi
-          # A catalog site's importer is its own package with its own lockfile. npm audit reads the lockfile, so the
-          # importer needs no install here.
+          # A catalog site's importer is its own package with its own lockfile, which npm audit reads.
           if [ -d importer ]; then
             npm audit --omit=dev --audit-level=high --prefix importer
             npm audit --audit-level=critical --prefix importer

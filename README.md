@@ -302,10 +302,14 @@ directory. The output must parse as JSON with a `parameters` object before the c
 `scripts/check-infra.mjs <compiled-template.json> <compiled-params.json>` once per params file, in config
 order, including the bandwidth alert policy. The checker uses the compiled parameters to skip resources
 that file disables. A missing params file, a compilation failure, an invalid output or a policy failure fails the job and
-names the params file. A failed policy check stops later checks. After the shared install, the audit stage
+names the params file. A failed policy check stops later checks. When the site segment runs and the checkout has
+`importer/package.json`, the importer stage runs `npm ci --prefix importer --ignore-scripts` and then
+`npm test --prefix importer`. A catalog site's adapter is site code the weekly import runs, so its tests gate CI. The
+stage follows the browser stage and still runs after an earlier test stage fails, so one run reports both. After the
+shared install, the audit stage
 runs two audits in the root and, when present, in `api/` and in a catalog site's `importer/`: `npm audit --omit=dev
 --audit-level=high` for production dependencies and `npm audit --audit-level=critical` for every dependency. npm
-audit reads the lockfile, so the importer is audited without being installed. A high
+audit reads each lockfile. A high
 advisory in dev tooling alone reaches no deployed code, so it is left to the weekly osv-scanner report rather than
 failing every site, while a critical one, malware included, fails wherever it sits.
 

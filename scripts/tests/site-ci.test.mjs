@@ -15,6 +15,7 @@ const job = (id) => jobBlock(workflowPath, id)
 const jobIds = ['checks', 'repo', 'secrets', 'infra']
 const siteStep = "'Test: site'"
 const browserStep = "'Test: browser'"
+const importerStep = "'Test: importer'"
 const sqlStep = "'Test: sql'"
 const driftStep = 'Site template drift'
 const folders = []
@@ -62,8 +63,9 @@ describe('site work is selected without repeating installs or builds', () => {
 
   test('the full Node path installs each package and builds once', () => {
     const source = workflow()
-    assert.equal(source.match(/\bnpm ci(?! --prefix api)\b/gu)?.length, 1, 'one root install')
+    assert.equal(source.match(/\bnpm ci(?! --prefix)\b/gu)?.length, 1, 'one root install')
     assert.equal(source.match(/\bnpm ci --prefix api\b/gu)?.length, 1, 'one API install')
+    assert.equal(source.match(/\bnpm ci --prefix importer\b/gu)?.length, 1, 'one importer install')
     assert.equal(source.match(/\bnpm run build\b/gu)?.length, 1, 'one frontend build')
   })
 
@@ -89,6 +91,9 @@ const fullStageGates = [
   ['Build', () => step('checks', 'Build'), "env.RUN_SITE == 'true'"],
   ['Chromium', () => step('checks', 'Install Chromium'), "env.RUN_SITE == 'true'"],
   ['browser', () => step('checks', browserStep), "env.RUN_SITE == 'true' && steps.chromium.outcome == 'success'"],
+  // Site issue 96: a catalog site's importer tests run with the site segment, only where the package exists.
+  ['importer', () => step('checks', importerStep),
+    "${{ !cancelled() && env.RUN_SITE == 'true' && steps.setup-node.outcome == 'success' && hashFiles('importer/package.json') != '' }}"],
   ['infra', () => job('infra'), "inputs.full || contains(fromJSON(inputs.segments), 'infra')"],
 ]
 
@@ -438,10 +443,10 @@ for (const path of ['../outside', '../checkout-sibling/outside', 'linked']) {
   })
 }
 
-// Runs the audit step in a temp site under bash -e against a stub npm that records each call. The listed folders
-// hold the packages the site has, and a failing call names the package whose audit fails.
-function runAudit(packages, failing = null) {
-  const base = mkdtempSync(join(tmpdir(), 'ciwf-audit-'))
+// Runs one checks step in a temp site under bash -e against a stub npm that records each call. The listed folders
+// hold the packages the site has. failPrefix fails every call for that package, failCall fails one exact call.
+function runNpmStep(stepName, packages, { failPrefix = null, failCall = null } = {}) {
+  const base = mkdtempSync(join(tmpdir(), 'ciwf-npm-step-'))
   folders.push(base)
   const folder = join(base, 'site')
   mkdirSync(folder)
@@ -451,9 +456,12 @@ function runAudit(packages, failing = null) {
     '#!/bin/sh',
     'printf "%s\\n" "$*" >> "$NPM_CALLS"',
     'case " $* " in *" --prefix $NPM_FAIL "*) exit 1 ;; esac',
+    '[ "$*" != "$NPM_FAIL_CALL" ] || exit 1',
   ].join('\n') + '\n', { mode: 0o700 })
-  const result = spawnSync('bash', ['-e', '-c', stepScript(workflowPath, 'checks', "'Test: audit'")], {
-    cwd: folder, encoding: 'utf8', env: { PATH: `${base}:${process.env.PATH}`, NPM_CALLS: calls, NPM_FAIL: failing ?? '-' },
+  const result = spawnSync('bash', ['-e', '-c', stepScript(workflowPath, 'checks', stepName)], {
+    cwd: folder,
+    encoding: 'utf8',
+    env: { PATH: `${base}:${process.env.PATH}`, NPM_CALLS: calls, NPM_FAIL: failPrefix ?? '-', NPM_FAIL_CALL: failCall ?? '-' },
   })
   let lines = []
   try {
@@ -461,6 +469,8 @@ function runAudit(packages, failing = null) {
   } catch {}
   return { ...result, lines }
 }
+
+const runAudit = (packages, failing = null) => runNpmStep("'Test: audit'", packages, { failPrefix: failing })
 
 const audits = (prefix) => [
   `audit --omit=dev --audit-level=high${prefix ? ` --prefix ${prefix}` : ''}`,
@@ -485,5 +495,23 @@ describe('the audit stage covers every package the site has', () => {
     const result = runAudit(['api', 'importer'], 'importer')
     assert.equal(result.status, 1)
     assert.deepEqual(result.lines, [...audits(null), ...audits('api'), audits('importer')[0]])
+  })
+})
+
+// Site issue 96: the importer installs with scripts off before its tests run.
+const importerCalls = ['ci --prefix importer --ignore-scripts', 'test --prefix importer']
+
+describe('the importer stage tests a catalog site importer', () => {
+  test('installs the importer from its lockfile with scripts off, then runs its tests', () => {
+    const result = runNpmStep(importerStep, ['importer'])
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(result.lines, importerCalls)
+  })
+
+  test('a failing importer test fails the stage beside the passing control', () => {
+    assert.equal(runNpmStep(importerStep, ['importer']).status, 0)
+    const result = runNpmStep(importerStep, ['importer'], { failCall: importerCalls[1] })
+    assert.equal(result.status, 1)
+    assert.deepEqual(result.lines, importerCalls)
   })
 })
