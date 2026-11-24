@@ -174,36 +174,42 @@ jobs:
             npm audit --audit-level=critical --prefix importer
           fi
 
+  # Gate the steps so ci-finish sees a successful job when SQL is out of scope.
   sql:
     name: 'Test: sql'
     needs: config
-    if: needs.config.outputs.has-accounts == 'true' && (inputs.full || contains(fromJSON(inputs.segments), 'sql'))
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      RUN_SQL: ${{ needs.config.outputs.has-accounts == 'true' && (inputs.full || contains(fromJSON(inputs.segments), 'sql')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_SQL == 'true'
         with:
           persist-credentials: false
 
       - name: Set up Node
         id: setup-node
+        if: env.RUN_SQL == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: ${{ inputs.node-version-file }}
           cache: npm
 
       - name: npm install policy
+        if: env.RUN_SQL == 'true'
         run: node scripts/check-npm-policy.mjs
 
       - name: Install api
         id: install-api
+        if: env.RUN_SQL == 'true'
         run: npm ci --prefix api
 
       - name: Start SQL Server
         id: start-sql
-        if: ${{ !cancelled() && steps.install-api.outcome == 'success' }}
+        if: ${{ !cancelled() && env.RUN_SQL == 'true' && steps.install-api.outcome == 'success' }}
         run: |
           set -eu
           sql_password="$(openssl rand -hex 24)"

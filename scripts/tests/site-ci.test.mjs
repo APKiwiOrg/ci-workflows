@@ -98,7 +98,7 @@ describe('scope selects the site and SQL work independently', () => {
   ]) {
     test(label, () => {
       const siteGate = job('checks').match(/^ {6}RUN_SITE: \$\{\{ (.+) \}\}$/mu)?.[1]
-      const sqlGate = job('sql').match(/^ {4}if: (.+)$/mu)?.[1]
+      const sqlGate = job('sql').match(/^ {6}RUN_SQL: \$\{\{ (.+) \}\}$/mu)?.[1]
       assert.ok(siteGate, 'site has a scope condition')
       assert.ok(sqlGate, 'SQL has a capability and scope condition')
       const context = {
@@ -125,7 +125,13 @@ const stageGates = [
   ['importer', () => step('checks', importerStep),
     "${{ !cancelled() && env.RUN_SITE == 'true' && steps.setup-node.outcome == 'success' && hashFiles('importer/package.json') != '' }}"],
   ['infra', () => job('infra'), "inputs.full || contains(fromJSON(inputs.segments), 'infra')"],
-  ['SQL Server', () => step('sql', 'Start SQL Server'), "${{ !cancelled() && steps.install-api.outcome == 'success' }}"],
+  ['SQL checkout', () => job('sql').match(/^ {6}- uses: actions\/checkout@.+\n(?: {8,}.+\n)*/mu)?.[0] ?? '',
+    "env.RUN_SQL == 'true'"],
+  ['SQL Node setup', () => step('sql', 'Set up Node'), "env.RUN_SQL == 'true'"],
+  ['SQL npm policy', () => step('sql', 'npm install policy'), "env.RUN_SQL == 'true'"],
+  ['SQL API install', () => step('sql', 'Install api'), "env.RUN_SQL == 'true'"],
+  ['SQL Server', () => step('sql', 'Start SQL Server'),
+    "${{ !cancelled() && env.RUN_SQL == 'true' && steps.install-api.outcome == 'success' }}"],
   ['Azurite', () => step('sql', 'Start Azurite'), "${{ !cancelled() && steps.start-sql.outcome == 'success' }}"],
   ['SQL tests', () => step('sql', sqlStep), "${{ !cancelled() && steps.start-azurite.outcome == 'success' }}"],
 ]
@@ -240,7 +246,12 @@ describe('accounts SQL integration job', () => {
     assert.match(sql, /^ {4}name: 'Test: sql'$/mu)
     assert.match(sql, /^ {4}needs: config$/mu)
     assert.match(sql, /^ {4}timeout-minutes: 20$/mu)
-    assert.match(sql, /^ {4}if: needs\.config\.outputs\.has-accounts == 'true' && \(inputs\.full \|\| contains\(fromJSON\(inputs\.segments\), 'sql'\)\)$/mu)
+  })
+
+  test('the SQL job completes when its steps are out of scope', () => {
+    const sql = job('sql')
+    assert.doesNotMatch(sql, /^ {4}if:/mu)
+    assert.match(sql, /^ {4}env:\n {6}RUN_SQL: \$\{\{ needs\.config\.outputs\.has-accounts == 'true' && \(inputs\.full \|\| contains\(fromJSON\(inputs\.segments\), 'sql'\)\) \}\}$/mu)
   })
 
   test('Site build and checks does not start SQL Server, start Azurite or run the SQL suite', () => {

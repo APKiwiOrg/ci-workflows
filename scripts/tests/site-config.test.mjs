@@ -154,7 +154,7 @@ describe('capabilities control the consumer steps', () => {
   })
 
   test('the SQL job uses the validated accounts capability on a full run', () => {
-    const source = jobBlock(ciPath, 'sql').match(/^ {4}if: (.+)$/mu)?.[1]
+    const source = jobBlock(ciPath, 'sql').match(/^ {6}RUN_SQL: \$\{\{ (.+) \}\}$/mu)?.[1]
     assert.ok(source, 'SQL has a capability and scope condition')
     for (const capability of ['false', 'true']) {
       const outputs = fixtureOutputs(ciPath, 'config', { ...values, 'has-accounts': capability })

@@ -234,13 +234,13 @@ Full runs also audit dependencies. Site build and checks handles the build, site
 and audit steps with one install per required package and one frontend build. Playwright uses that build
 in the same workspace after the core checks pass. The parallel `Test: sql` job depends only on config
 and has its own 20-minute timeout so integration tests have time to finish independently of the site
-build and browser tests. Config validation runs before any install and the workflow exposes the
-validated `has-accounts` output for the caller's summary. Every checkout drops its credentials.
+build and browser tests. When the site lacks accounts or a partial run omits the `sql` segment,
+every step is skipped and the job succeeds. This gives `ci-finish` a successful job to count on full runs.
+Config validation runs before any install and the workflow exposes the validated `has-accounts` output
+for the caller's summary. Every checkout drops its credentials.
 
 A failure in any nested job fails the caller's single `ci` job. The final caller job can still use
 `ci` as its single dependency for site checks and pass its outcome to the [summary action](#ci-finish).
-On full runs for sites without accounts, `ci-finish`'s nested-job audit treats the skipped `Test: sql`
-job as a failure unless the caller permits the skip by its exact API name.
 
 The three operational inputs are `node-version-file` (default `.nvmrc`), `analytics-test-token`
 (default `00000000000000000000000000000000`) and `bicep-file` (default `infra/main.bicep`).
@@ -284,8 +284,7 @@ emulator knows. It probes the blob endpoint up to 30 times, two seconds apart, t
 ready and fails if nothing answers. It then runs `npm run test:sql --prefix api` with that connection
 string and `MEDIA_BLOB_TEST_CONNECTION` set to the
 SDK's emulator shorthand `UseDevelopmentStorage=true` in the test environment, so no emulator key appears in
-the workflow. The blob integration tests use that variable. Accounts sites must supply this api script. Sites
-with `has-accounts` set to `false` skip this job.
+the workflow. The blob integration tests use that variable. Accounts sites must supply this api script.
 
 Site config supplies `app-location` and `infra-params`. API presence comes from the checkout.
 The former `app-location`, `has-api`, `has-e2e`, `has-infra` and `bicep-params` inputs are unsupported.
