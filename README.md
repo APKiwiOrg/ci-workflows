@@ -230,11 +230,17 @@ An empty partial selection still validates config, checks repository conventions
 | `sql` | SQL and blob integration tests when the site has accounts |
 | `infra` | Bicep template, params and infrastructure policy |
 
-Full runs also audit dependencies. The Node stages share a job with one install per required package
-and one frontend build. Playwright uses that build in the same workspace after the core checks pass.
-Config validation runs before any install and the workflow exposes the validated `has-accounts` output
-for the caller's summary. Every checkout drops its credentials. Give the final caller job the outcome
-of this reusable call and run the [summary action](#ci-finish) there to keep one verdict.
+Full runs also audit dependencies. Site build and checks handles the build, site, browser, importer
+and audit steps with one install per required package and one frontend build. Playwright uses that build
+in the same workspace after the core checks pass. The parallel `Test: sql` job depends only on config
+and has its own 20-minute timeout so integration tests have time to finish independently of the site
+build and browser tests. Config validation runs before any install and the workflow exposes the
+validated `has-accounts` output for the caller's summary. Every checkout drops its credentials.
+
+A failure in any nested job fails the caller's single `ci` job. The final caller job can still use
+`ci` as its single dependency for site checks and pass its outcome to the [summary action](#ci-finish).
+On full runs for sites without accounts, `ci-finish`'s nested-job audit treats the skipped `Test: sql`
+job as a failure unless the caller permits the skip by its exact API name.
 
 The three operational inputs are `node-version-file` (default `.nvmrc`), `analytics-test-token`
 (default `00000000000000000000000000000000`) and `bicep-file` (default `infra/main.bicep`).
@@ -254,7 +260,7 @@ any install. The CLI validates the config and appends these `key=value` lines to
 | `app-location` | `build/client` or `out` | Asset budget, artifact upload and deployment folder |
 | `has-form` | `true` or `false` | Exposed capability, independent of the api directory |
 | `has-theme` | `true` or `false` | Run the theme check only when true |
-| `has-accounts` | `true` or `false` | Run the SQL integration stage only when true |
+| `has-accounts` | `true` or `false` | Run the SQL integration job only when true |
 | `has-catalog` | `true` or `false` when supplied | Capture a catalog snapshot before the deploy build only when true |
 | `analytics` | `cloudflare` or `none` | Pass a build token only for cloudflare |
 | `infra-params` | Compact JSON array such as `["infra/params/site.bicepparam"]` | Compile every params file |
@@ -268,17 +274,18 @@ A missing `has-catalog` defaults to `false`. The earlier CLI rejects the catalog
 pre-catalog SHA still builds under the updated deploy pin. Catalog builds require a CLI that emits the
 capability and the snapshot script. A site can keep its existing CI pin.
 
-The SQL stage starts a digest-pinned SQL Server 2022 container on the hosted runner with a random, masked
-SA password. It tries up to 30 logins, two seconds apart, and fails if SQL never answers. After a login
-succeeds, it publishes an encrypted, local `ACCOUNTS_SQL_TEST_SERVER` connection string through
+After checking npm policy and installing the API package, the SQL job starts a digest-pinned SQL Server
+2022 container on the hosted runner with a random, masked SA password. It tries up to 30 logins,
+two seconds apart, and fails if SQL never answers. After a login succeeds, it publishes an encrypted,
+local `ACCOUNTS_SQL_TEST_SERVER` connection string through
 `GITHUB_ENV`. It then starts a digest-pinned Azurite storage emulator running only the blob service on
 `127.0.0.1:10000`, with the API version check off because the storage SDK can send a newer version than the
 emulator knows. It probes the blob endpoint up to 30 times, two seconds apart, treats any HTTP status as
-ready and fails if nothing answers. After the shared npm policy check and API install, it runs
-`npm run test:sql --prefix api` with that connection string and `MEDIA_BLOB_TEST_CONNECTION` set to the
+ready and fails if nothing answers. It then runs `npm run test:sql --prefix api` with that connection
+string and `MEDIA_BLOB_TEST_CONNECTION` set to the
 SDK's emulator shorthand `UseDevelopmentStorage=true` in the test environment, so no emulator key appears in
 the workflow. The blob integration tests use that variable. Accounts sites must supply this api script. Sites
-with `has-accounts` set to `false` skip this stage.
+with `has-accounts` set to `false` skip this job.
 
 Site config supplies `app-location` and `infra-params`. API presence comes from the checkout.
 The former `app-location`, `has-api`, `has-e2e`, `has-infra` and `bicep-params` inputs are unsupported.

@@ -148,24 +148,22 @@ const [deployPath] = workflows[1]
 
 describe('capabilities control the consumer steps', () => {
   test('every CI job depends on validated config before any install', () => {
-    for (const id of ['checks', 'repo', 'secrets', 'infra']) {
+    for (const id of ['checks', 'sql', 'repo', 'secrets', 'infra']) {
       assert.match(jobBlock(ciPath, id), /^ {4}needs: config$/mu)
     }
   })
 
-  test('SQL runs only for accounts with full or SQL scope after config validation', () => {
-    const source = jobBlock(ciPath, 'checks').match(/^ {6}RUN_SQL: \$\{\{ (.+) \}\}$/mu)?.[1]
+  test('the SQL job uses the validated accounts capability on a full run', () => {
+    const source = jobBlock(ciPath, 'sql').match(/^ {4}if: (.+)$/mu)?.[1]
     assert.ok(source, 'SQL has a capability and scope condition')
     for (const capability of ['false', 'true']) {
       const outputs = fixtureOutputs(ciPath, 'config', { ...values, 'has-accounts': capability })
-      for (const [full, segments, selected] of [[false, ['site'], false], [false, ['sql'], true], [true, [], true]]) {
-        assert.equal(runInNewContext(source.replaceAll('outputs.has-accounts', "outputs['has-accounts']"), {
-          needs: { config: { outputs } },
-          inputs: { full, segments: JSON.stringify(segments) },
-          contains: (list, item) => list.includes(item),
-          fromJSON: JSON.parse,
-        }), capability === 'true' && selected)
-      }
+      assert.equal(runInNewContext(source.replaceAll('outputs.has-accounts', "outputs['has-accounts']"), {
+        needs: { config: { outputs } },
+        inputs: { full: true, segments: '[]' },
+        contains: (list, item) => list.includes(item),
+        fromJSON: JSON.parse,
+      }), capability === 'true')
     }
   })
 

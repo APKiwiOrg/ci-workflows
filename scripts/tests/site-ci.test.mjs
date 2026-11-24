@@ -7,12 +7,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { jobBlock, stepBlock, stepScript } from './workflow-steps.mjs'
 
 const workflowPath = fileURLToPath(new URL('../../.github/workflows/site-ci.yml', import.meta.url))
 const workflow = () => readFileSync(workflowPath, 'utf8')
 const job = (id) => jobBlock(workflowPath, id)
-const jobIds = ['checks', 'repo', 'secrets', 'infra']
+const jobIds = ['checks', 'sql', 'repo', 'secrets', 'infra']
 const siteStep = "'Test: site'"
 const browserStep = "'Test: browser'"
 const importerStep = "'Test: importer'"
@@ -61,8 +62,8 @@ describe('site work is selected without repeating installs or builds', () => {
     assert.match(workflow(), /value: \$\{\{ jobs\.config\.outputs\.has-accounts \}\}/u)
   })
 
-  test('the full Node path installs each package and builds once', () => {
-    const source = workflow()
+  test('Site build and checks installs each package and builds once', () => {
+    const source = job('checks')
     assert.equal(source.match(/\bnpm ci(?! --prefix)\b/gu)?.length, 1, 'one root install')
     assert.equal(source.match(/\bnpm ci --prefix api\b/gu)?.length, 1, 'one API install')
     assert.equal(source.match(/\bnpm ci --prefix importer\b/gu)?.length, 1, 'one importer install')
@@ -70,12 +71,10 @@ describe('site work is selected without repeating installs or builds', () => {
   })
 
   test('empty partial scope skips setup and installations but keeps the three guards', () => {
-    const checks = job('checks')
-    assert.match(checks, /RUN_SITE: \$\{\{ inputs\.full \|\| contains\(fromJSON\(inputs\.segments\), 'site'\) \}\}/u)
-    assert.match(checks, /RUN_SQL: \$\{\{ needs\.config\.outputs\.has-accounts == 'true' && \(inputs\.full \|\| contains\(fromJSON\(inputs\.segments\), 'sql'\)\) \}\}/u)
-    assert.match(step('checks', 'Set up Node'), /if: env\.RUN_SITE == 'true' \|\| env\.RUN_SQL == 'true' \|\| inputs\.full/u)
+    assert.match(job('checks'), /RUN_SITE: \$\{\{ inputs\.full \|\| contains\(fromJSON\(inputs\.segments\), 'site'\) \}\}/u)
+    assert.match(step('checks', 'Set up Node'), /if: env\.RUN_SITE == 'true' \|\| inputs\.full/u)
     assert.match(step('checks', 'Install'), /if: env\.RUN_SITE == 'true' \|\| inputs\.full/u)
-    assert.match(step('checks', 'Install api'), /if: env\.RUN_SITE == 'true' \|\| env\.RUN_SQL == 'true' \|\| inputs\.full/u)
+    assert.match(step('checks', 'Install api'), /if: env\.RUN_SITE == 'true' \|\| inputs\.full/u)
     for (const id of ['config', 'repo', 'secrets']) assert.doesNotMatch(job(id), /^ {4}if:/mu)
   })
 
@@ -87,7 +86,38 @@ describe('site work is selected without repeating installs or builds', () => {
   })
 })
 
-const fullStageGates = [
+describe('scope selects the site and SQL work independently', () => {
+  for (const [label, full, segments, hasAccounts, want] of [
+    ['site only', false, ['site'], true, ['site']],
+    ['SQL only', false, ['sql'], true, ['sql']],
+    ['site and SQL', false, ['site', 'sql'], true, ['site', 'sql']],
+    ['full accounts site', true, [], true, ['site', 'sql']],
+    ['full site without accounts', true, [], false, ['site']],
+    ['SQL without accounts', false, ['sql'], false, []],
+    ['empty partial scope', false, [], true, []],
+  ]) {
+    test(label, () => {
+      const siteGate = job('checks').match(/^ {6}RUN_SITE: \$\{\{ (.+) \}\}$/mu)?.[1]
+      const sqlGate = job('sql').match(/^ {4}if: (.+)$/mu)?.[1]
+      assert.ok(siteGate, 'site has a scope condition')
+      assert.ok(sqlGate, 'SQL has a capability and scope condition')
+      const context = {
+        inputs: { full, segments: JSON.stringify(segments) },
+        needs: { config: { outputs: { 'has-accounts': String(hasAccounts) } } },
+        contains: (list, value) => list.includes(value),
+        fromJSON: JSON.parse,
+      }
+      const selected = []
+      if (runInNewContext(siteGate, context)) selected.push('site')
+      if (runInNewContext(sqlGate.replace('outputs.has-accounts', "outputs['has-accounts']"), context)) {
+        selected.push('sql')
+      }
+      assert.deepEqual(selected, want)
+    })
+  }
+})
+
+const stageGates = [
   ['Build', () => step('checks', 'Build'), "env.RUN_SITE == 'true'"],
   ['Chromium', () => step('checks', 'Install Chromium'), "env.RUN_SITE == 'true'"],
   ['browser', () => step('checks', browserStep), "env.RUN_SITE == 'true' && steps.chromium.outcome == 'success'"],
@@ -95,10 +125,13 @@ const fullStageGates = [
   ['importer', () => step('checks', importerStep),
     "${{ !cancelled() && env.RUN_SITE == 'true' && steps.setup-node.outcome == 'success' && hashFiles('importer/package.json') != '' }}"],
   ['infra', () => job('infra'), "inputs.full || contains(fromJSON(inputs.segments), 'infra')"],
+  ['SQL Server', () => step('sql', 'Start SQL Server'), "${{ !cancelled() && steps.install-api.outcome == 'success' }}"],
+  ['Azurite', () => step('sql', 'Start Azurite'), "${{ !cancelled() && steps.start-sql.outcome == 'success' }}"],
+  ['SQL tests', () => step('sql', sqlStep), "${{ !cancelled() && steps.start-azurite.outcome == 'success' }}"],
 ]
 
-for (const [name, block, expected] of fullStageGates) {
-  test(name + ' keeps the full stage gate', () => {
+for (const [name, block, expected] of stageGates) {
+  test(name + ' keeps its stage gate', () => {
     assert.equal(block().match(/^ +if: (.+)$/mu)?.[1], expected)
   })
 }
@@ -115,8 +148,7 @@ for (const [name, expression] of [
 }
 
 describe('config controls the site layout', () => {
-  test('every api step checks for the api directory', () => {
-    assert.match(step('checks', 'Install api'), /if \[ -d api \] \|\| \[ "\$RUN_SQL" = true \]/u)
+  test('the site tests check for the api directory', () => {
     assert.match(step('checks', siteStep), /if \[ -d api \]; then\n +npm run typecheck --prefix api/u)
     assert.match(step('checks', siteStep), /if \[ -d api \]; then\n +npm test --prefix api/u)
     assert.doesNotMatch(workflow(), /inputs\.has-api/u)
@@ -158,7 +190,7 @@ describe('config controls the site layout', () => {
     assert.deepEqual(inputs.match(/^ {6}[a-z-]+:/gmu)?.map((line) => line.trim()), [
       'node-version-file:', 'analytics-test-token:', 'bicep-file:', 'full:', 'segments:',
     ])
-    for (const id of ['checks', 'repo', 'infra']) {
+    for (const id of ['checks', 'sql', 'repo', 'infra']) {
       assert.match(job(id), /node-version-file: \$\{\{ inputs\.node-version-file \}\}/u)
     }
   })
@@ -188,7 +220,7 @@ const attempts = readFileSync(process.env.DOCKER_LOG, 'utf8').trim().split('\\n'
 process.exit(attempts >= Number(process.env.READY_AFTER) ? 0 : 1)
 `, { mode: 0o700 })
   writeFileSync(join(folder, 'sleep'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$WAITS"\n', { mode: 0o700 })
-  const result = spawnSync('bash', ['-e', '-c', stepScript(workflowPath, 'checks', 'Start SQL Server')], {
+  const result = spawnSync('bash', ['-e', '-c', stepScript(workflowPath, 'sql', 'Start SQL Server')], {
     cwd: folder, encoding: 'utf8', env: {
       PATH: `${folder}:${process.env.PATH}`, GITHUB_ENV: githubEnv, DOCKER_LOG: log, WAITS: waits,
       READY_AFTER: String(readyAfter), START_EXIT: String(startExit),
@@ -203,6 +235,20 @@ process.exit(attempts >= Number(process.env.READY_AFTER) ? 0 : 1)
 }
 
 describe('accounts SQL integration job', () => {
+  test('only depends on config and has its own 20-minute timeout', () => {
+    const sql = job('sql')
+    assert.match(sql, /^ {4}name: 'Test: sql'$/mu)
+    assert.match(sql, /^ {4}needs: config$/mu)
+    assert.match(sql, /^ {4}timeout-minutes: 20$/mu)
+    assert.match(sql, /^ {4}if: needs\.config\.outputs\.has-accounts == 'true' && \(inputs\.full \|\| contains\(fromJSON\(inputs\.segments\), 'sql'\)\)$/mu)
+  })
+
+  test('Site build and checks does not start SQL Server, start Azurite or run the SQL suite', () => {
+    const checks = job('checks')
+    assert.doesNotMatch(checks, /Start SQL Server|Start Azurite|Test: sql|RUN_SQL/u)
+    assert.doesNotMatch(checks, /^ {4}services:/mu)
+  })
+
   test('starts a digest-pinned SQL Server 2022 with a masked random credential before publishing the connection', () => {
     const result = runSql({ readyAfter: 3 })
     assert.equal(result.status, 0, result.stderr)
@@ -212,11 +258,11 @@ describe('accounts SQL integration job', () => {
     assert.ok(start.args.includes('ACCEPT_EULA=Y'))
     assert.ok(start.args.includes('127.0.0.1:1433:1433'))
     assert.match(start.args.at(-1), /^mcr\.microsoft\.com\/mssql\/server@sha256:[a-f0-9]{64}$/u)
-    assert.match(stepScript(workflowPath, 'checks', 'Start SQL Server'), /mcr\.microsoft\.com\/mssql\/server@sha256:[a-f0-9]{64} # 2022-latest$/mu)
-    assert.doesNotMatch(job('checks'), /^ {4}services:/mu)
+    assert.match(stepScript(workflowPath, 'sql', 'Start SQL Server'), /mcr\.microsoft\.com\/mssql\/server@sha256:[a-f0-9]{64} # 2022-latest$/mu)
+    assert.doesNotMatch(job('sql'), /^ {4}services:/mu)
     assert.ok(start.password.length >= 8 && start.password.length <= 128)
     for (const pattern of [/[A-Z]/u, /[a-z]/u, /[0-9]/u, /[^A-Za-z0-9]/u]) assert.match(start.password, pattern)
-    assert.match(stepScript(workflowPath, 'checks', 'Start SQL Server'), /openssl rand/u)
+    assert.match(stepScript(workflowPath, 'sql', 'Start SQL Server'), /openssl rand/u)
     assert.equal(result.stdout, `::add-mask::${start.password}\n`)
     assert.equal(result.stderr, '')
     assert.equal(logins.length, 3)
@@ -251,26 +297,27 @@ describe('accounts SQL integration job', () => {
   })
 
   test('SQL installs the api under npm policy and runs its SQL suite using the step environment', () => {
-    const sql = job('checks')
+    const sql = job('sql')
     assert.match(sql, /permissions:\n {6}contents: read\n/u)
-    assert.ok(sql.indexOf('node scripts/check-npm-policy.mjs') < sql.indexOf('npm ci --prefix api'))
-    assert.match(step('checks', 'Install api'), /^ {12}npm ci --prefix api$/mu)
-    assert.match(step('checks', sqlStep), /run: npm run test:sql --prefix api/u)
-    assert.match(step('checks', sqlStep), /ACCOUNTS_SQL_TEST_SERVER: \$\{\{ env\.ACCOUNTS_SQL_TEST_SERVER \}\}/u)
+    assert.match(step('sql', 'npm install policy'), /^ {8}run: node scripts\/check-npm-policy\.mjs$/mu)
+    assert.match(step('sql', 'Install api'), /^ {8}run: npm ci --prefix api$/mu)
+    assert.match(step('sql', sqlStep), /run: npm run test:sql --prefix api/u)
+    assert.match(step('sql', sqlStep), /ACCOUNTS_SQL_TEST_SERVER: \$\{\{ env\.ACCOUNTS_SQL_TEST_SERVER \}\}/u)
   })
 
   test('the integration tests receive the emulator shorthand and no emulator key', () => {
-    const tests = step('checks', sqlStep)
+    const tests = step('sql', sqlStep)
     assert.match(tests, /^ {10}MEDIA_BLOB_TEST_CONNECTION: UseDevelopmentStorage=true$/mu)
     assert.doesNotMatch(workflow(), /AccountKey|Eby8vdM02/u)
   })
 
-  test('Azurite starts after SQL Server and before the integration tests', () => {
-    const sql = job('checks')
-    const order = ['Start SQL Server', 'Start Azurite', sqlStep]
-      .map((name) => sql.indexOf(`      - name: ${name}\n`))
-    assert.ok(order.every((index) => index >= 0), JSON.stringify(order))
-    assert.deepEqual([...order].sort((a, b) => a - b), order)
+  test('checks out the source and prepares Node, the API and both services before testing', () => {
+    const steps = [...job('sql').matchAll(/^ {6}- (.+)$/gmu)].map(([, line]) =>
+      line.replace(/^name: /u, '').replace(/^uses: actions\/checkout@.+$/u, 'actions/checkout'))
+    assert.deepEqual(steps, [
+      'actions/checkout', 'Set up Node', 'npm install policy', 'Install api',
+      'Start SQL Server', 'Start Azurite', sqlStep,
+    ])
   })
 })
 
@@ -296,7 +343,7 @@ if (attempts < Number(process.env.READY_AFTER)) {
 process.stdout.write(process.env.READY_CODE)
 `, { mode: 0o700 })
   writeFileSync(join(folder, 'sleep'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$WAITS"\n', { mode: 0o700 })
-  const result = spawnSync('bash', ['-e', '-c', stepScript(workflowPath, 'checks', 'Start Azurite')], {
+  const result = spawnSync('bash', ['-e', '-c', stepScript(workflowPath, 'sql', 'Start Azurite')], {
     cwd: folder, encoding: 'utf8', env: {
       PATH: `${folder}:${process.env.PATH}`, DOCKER_LOG: log, PROBES: probes, WAITS: waits,
       READY_AFTER: String(readyAfter), READY_CODE: readyCode, START_EXIT: String(startExit),
@@ -320,7 +367,7 @@ describe('Azurite for blob integration tests', () => {
     assert.match(args[image], /^mcr\.microsoft\.com\/azure-storage\/azurite@sha256:[a-f0-9]{64}$/u)
     assert.deepEqual(args.slice(image + 1),
       ['azurite-blob', '--blobHost', '0.0.0.0', '--blobPort', '10000', '--skipApiVersionCheck'])
-    assert.match(stepScript(workflowPath, 'checks', 'Start Azurite'),
+    assert.match(stepScript(workflowPath, 'sql', 'Start Azurite'),
       /mcr\.microsoft\.com\/azure-storage\/azurite@sha256:[a-f0-9]{64} # \d+\.\d+\.\d+$/mu)
     assert.equal(result.probes.length, 3)
     for (const probe of result.probes) {
@@ -471,6 +518,14 @@ function runNpmStep(stepName, packages, { failPrefix = null, failCall = null } =
 }
 
 const runAudit = (packages, failing = null) => runNpmStep("'Test: audit'", packages, { failPrefix: failing })
+
+for (const [packages, expected] of [[['api'], ['ci --prefix api']], [[], []]]) {
+  test(`Site build and checks handles API installation ${packages.length ? 'with' : 'without'} an API directory`, () => {
+    const result = runNpmStep('Install api', packages)
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(result.lines, expected)
+  })
+}
 
 const audits = (prefix) => [
   `audit --omit=dev --audit-level=high${prefix ? ` --prefix ${prefix}` : ''}`,
