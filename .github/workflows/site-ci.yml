@@ -84,6 +84,11 @@ jobs:
             npm ci --prefix api
           fi
 
+      - name: Install Chromium
+        id: chromium
+        if: env.RUN_SITE == 'true'
+        run: npx playwright install --with-deps chromium
+
       # Browser fixtures intercept telemetry locally. Use only the fixture token in CI.
       - name: Build
         if: env.RUN_SITE == 'true'
@@ -134,11 +139,6 @@ jobs:
           if [ "$HAS_THEME" = true ]; then
             npm run check:theme
           fi
-
-      - name: Install Chromium
-        id: chromium
-        if: env.RUN_SITE == 'true'
-        run: npx playwright install --with-deps chromium
 
       - name: 'Test: browser'
         if: env.RUN_SITE == 'true' && steps.chromium.outcome == 'success'

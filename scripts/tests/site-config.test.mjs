@@ -190,6 +190,7 @@ describe('capabilities control the consumer steps', () => {
     const outputs = fixtureOutputs(deployPath, 'config', legacy)
     assert.deepEqual(outputs, { ...legacy, 'has-catalog': 'false' })
     assert.equal(condition(deployPath, 'build', 'Capture catalog snapshot', outputs), false)
+    assert.equal(condition(deployPath, 'build', 'Install Chromium', outputs), false)
     assert.equal(condition(deployPath, 'build', 'Build site', outputs), true)
 
     const folder = fixture()
@@ -198,7 +199,7 @@ describe('capabilities control the consumer steps', () => {
       PATH: `${folder}:${process.env.PATH}`, BUILD_COMMAND: 'npm run build',
     })
     assert.equal(result.status, 0, result.stderr)
-    assert.equal(result.stdout, 'ci\nrun build\n')
+    assert.equal(result.stdout, 'run build\n')
   })
 
   test('deploy keeps both analytics capability paths', () => {

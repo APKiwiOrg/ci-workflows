@@ -213,6 +213,14 @@ jobs:
           source=$(node scripts/catalog-snapshot.mjs)
           printf '%s\n' "$source" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Install
+        run: npm ci
+
+      # Catalog builds draw share cards with Chromium.
+      - name: Install Chromium
+        if: needs.config.outputs.has-catalog == 'true'
+        run: npx playwright install --with-deps chromium
+
       # The build command reaches the shell through env and runs as one bash command line. Errexit, nounset
       # and pipefail make any failing part fail the step, so a partial build never uploads.
       - name: Build site
@@ -220,7 +228,6 @@ jobs:
         env:
           BUILD_COMMAND: ${{ inputs.build-command }}
         run: |
-          npm ci
           bash -euo pipefail -c "$BUILD_COMMAND"
 
       - name: Build site with analytics
@@ -229,7 +236,6 @@ jobs:
           VITE_CLOUDFLARE_ANALYTICS_TOKEN: ${{ inputs.analytics-token }}
           BUILD_COMMAND: ${{ inputs.build-command }}
         run: |
-          npm ci
           bash -euo pipefail -c "$BUILD_COMMAND"
 
       # Overwrite lets a re-run of this job replace the artifact its earlier attempt uploaded.

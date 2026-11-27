@@ -435,7 +435,8 @@ describe('the build never sees the deploy token', () => {
     assert.ok(build.includes('persist-credentials: false'))
     assert.ok(build.includes('node-version-file: ${{ inputs.node-version-file }}'))
     assert.ok(build.indexOf('node scripts/check-npm-policy.mjs') < build.indexOf('npm ci'))
-    assert.ok(build.indexOf('npm ci') < build.indexOf('"$BUILD_COMMAND"'))
+    assert.ok(build.indexOf('npm ci') < build.indexOf('npx playwright install --with-deps chromium'))
+    assert.ok(build.indexOf('npx playwright install --with-deps chromium') < build.indexOf('"$BUILD_COMMAND"'))
     assert.equal(envExpression('build', 'VITE_CLOUDFLARE_ANALYTICS_TOKEN'), 'inputs.analytics-token')
     assert.equal(envExpression('build', 'BUILD_COMMAND'), 'inputs.build-command')
     assert.ok(build.indexOf('"$BUILD_COMMAND"') < build.indexOf('actions/upload-artifact@'))
@@ -486,22 +487,38 @@ describe('the build never sees the deploy token', () => {
     })
   }
 
-  test('the build step installs first, then runs the build command from env', () => {
+  test('the install step runs npm ci and Chromium installs only for catalog sites', () => {
+    assert.match(stepBlock(workflowPath, 'build', 'Install'), /^ {8}run: npm ci$/mu)
+    const chromium = stepBlock(workflowPath, 'build', 'Install Chromium')
+    assert.match(chromium, /^ {8}run: npx playwright install --with-deps chromium$/mu)
+    const condition = chromium.match(/^ {8}if: (.+)$/mu)?.[1]
+    assert.ok(condition, 'Chromium has a capability condition')
+    for (const capability of ['true', 'false', undefined]) {
+      assert.equal(expression(condition, {
+        needs: { config: { outputs: { 'has-catalog': capability } } },
+      }), capability === 'true')
+    }
+    const build = job('build')
+    assert.ok(build.indexOf('- name: Install\n') < build.indexOf('- name: Install Chromium\n'))
+    for (const name of ['Build site', 'Build site with analytics']) {
+      assert.ok(build.indexOf('- name: Install Chromium\n') < build.indexOf('- name: ' + name + '\n'))
+      assert.doesNotMatch(stepScript(workflowPath, 'build', name), /npm ci/u)
+    }
+  })
+
+  test('the build steps run the build command from env', () => {
     const env = { BUILD_COMMAND: 'npm run build' }
     const result = runStep('build', 'Build site', env)
     assert.equal(result.status, 0, result.stderr)
-    assert.equal(result.log, 'npm ci token=\nnpm run build token=\n')
+    assert.equal(result.log, 'npm run build token=\n')
     const custom = runStep('build', 'Build site', { ...env, BUILD_COMMAND: 'npm run build:site -- --mode "a b"' })
     assert.equal(custom.status, 0, custom.stderr)
-    assert.equal(custom.log, 'npm ci token=\nnpm run build:site -- --mode a b token=\n')
-    const failedInstall = runStep('build', 'Build site', { ...env, TEST_NPM_EXIT: '1' })
-    assert.notEqual(failedInstall.status, 0)
-    assert.equal(failedInstall.log, 'npm ci token=\n')
+    assert.equal(custom.log, 'npm run build:site -- --mode a b token=\n')
     const analytics = runStep('build', 'Build site with analytics', {
       ...env, VITE_CLOUDFLARE_ANALYTICS_TOKEN: 'fixture-analytics',
     })
     assert.equal(analytics.status, 0, analytics.stderr)
-    assert.equal(analytics.log, 'npm ci token=fixture-analytics\nnpm run build token=fixture-analytics\n')
+    assert.equal(analytics.log, 'npm run build token=fixture-analytics\n')
   })
 
   for (const command of ['false; npm run after', 'false | cat; npm run after', 'echo "$UNSET_NAME"; npm run after']) {
@@ -509,7 +526,7 @@ describe('the build never sees the deploy token', () => {
       const env = { BUILD_COMMAND: command }
       const result = runStep('build', 'Build site', env)
       assert.notEqual(result.status, 0)
-      assert.equal(result.log, 'npm ci token=\n')
+      assert.equal(result.log, '')
     })
   }
 

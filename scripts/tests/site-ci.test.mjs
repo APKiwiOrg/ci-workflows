@@ -162,7 +162,7 @@ describe('config controls the site layout', () => {
 
   test('browser runs from the same build after core checks and Chromium succeed', () => {
     const checks = job('checks')
-    const positions = ['Build', siteStep, 'Install Chromium', browserStep]
+    const positions = ['Install Chromium', 'Build', siteStep, browserStep]
       .map((name) => checks.indexOf(`      - name: ${name}\n`))
     assert.ok(positions.every((index) => index >= 0))
     assert.deepEqual([...positions].sort((a, b) => a - b), positions)
