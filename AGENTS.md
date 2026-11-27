@@ -31,6 +31,17 @@ This file holds the rules for changing them.
 - `site-maintenance.yml` callers are the site repositories on APKiwiOrg/site-template with the `accounts` profile.
 - `site-catalog-import.yml` callers are the site repositories on APKiwiOrg/site-template with the `catalog` profile.
 
+## Code comments
+
+Comments are rare. Comment only logic that departs from standard practice or rests on a niche
+product, platform or API reason, and give that reason in one or two lines, with an upstream bug or
+vendor link when one exists. A doc comment (XMLDoc, JSDoc, docstring) is one summary line, never a
+paragraph, remarks or parameter blocks. No narration, section banners, Arrange, Act and Assert
+markers, commented-out code, TODOs or history such as ticket numbers. Comments a tool reads, such as
+version trailers, pragmas and generated markers, are exempt. A suppression carries its one-line
+reason. A change brings comments on the lines it edits up to this bar or removes them, and leaves
+the rest alone.
+
 ## Work and finish
 
 - Work in a git worktree on a `feature/*` or `fix/*` branch. Merge the verified branch to `main` and push.
