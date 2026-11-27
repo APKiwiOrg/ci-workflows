@@ -231,8 +231,9 @@ An empty partial selection still validates config, checks repository conventions
 | `infra` | Bicep template, params and infrastructure policy |
 
 Full runs also audit dependencies. Site build and checks handles the build, site, browser, importer
-and audit steps with one install per required package and one frontend build. Playwright uses that build
-in the same workspace after the core checks pass. The parallel `Test: sql` job depends only on config
+and audit steps with one install per required package and one frontend build. Chromium installs before
+that build because a catalog site's build draws share cards with it. Playwright reuses the browser and the
+build in the same workspace after the core checks pass. The parallel `Test: sql` job depends only on config
 and has its own 20-minute timeout so integration tests have time to finish independently of the site
 build and browser tests. When the site lacks accounts or a partial run omits the `sql` segment,
 every step is skipped and the job succeeds. This gives `ci-finish` a successful job to count on full runs.
@@ -261,7 +262,7 @@ any install. The CLI validates the config and appends these `key=value` lines to
 | `has-form` | `true` or `false` | Exposed capability, independent of the api directory |
 | `has-theme` | `true` or `false` | Run the theme check only when true |
 | `has-accounts` | `true` or `false` | Run the SQL integration job only when true |
-| `has-catalog` | `true` or `false` when supplied | Capture a catalog snapshot before the deploy build only when true |
+| `has-catalog` | `true` or `false` when supplied | Capture a catalog snapshot and install Chromium before the deploy build only when true |
 | `analytics` | `cloudflare` or `none` | Pass a build token only for cloudflare |
 | `infra-params` | Compact JSON array such as `["infra/params/site.bicepparam"]` | Compile every params file |
 
@@ -329,7 +330,7 @@ runs unless `enabled` is true.
 `guard` selects the SHA with a read-only token. `config` passes that SHA to the shared config workflow,
 which checks out the site without persisted credentials and validates its config using `.nvmrc`.
 Build and deploy require both jobs, so a rollback reads the selected commit's source and config while
-validation stays at the shared workflow's pinned commit. `build` runs `npm ci` and the build command with no secret
+validation stays at the shared workflow's pinned commit. `build` runs `npm ci`, installs Chromium for catalog sites and runs the build command with no secret
 and uploads the app folder. `deploy` is the only job in the `production` environment and the only one that
 reads the deploy token. It installs nothing, uploads the built folder with the api folder for Oryx to build,
 then smoke tests the URL the deploy returns.
@@ -392,7 +393,8 @@ Manual dispatches with the default `refresh: false` still deploy the requested g
 
 When `has-catalog` is true, the build first runs the site's `scripts/catalog-snapshot.mjs` in deploy mode
 with `site-origin` and the selected SHA. The script writes `.catalog/snapshot.json` for the static build.
-The step adds the script's source line to the run summary and fails the build if the script fails. Catalog
+The step adds the script's source line to the run summary and fails the build if the script fails. The build
+then installs Chromium with Playwright, because a catalog build draws share cards with it. Catalog
 deploys and refreshes require `SITE_ORIGIN` to hold the site's bare credential-free https origin
 as shown in the browser. Host and scheme letter case can vary, and a trailing slash is optional.
 Include the port only when the browser shows it. Any path beyond `/`, a query or a fragment fails
