@@ -248,10 +248,20 @@ The three operational inputs are `node-version-file` (default `.nvmrc`), `analyt
 The config job always uses `.nvmrc`. The version input applies to the other Node jobs. Cloudflare
 builds and tests receive the fixture analytics token. Builds for other modes have no analytics token.
 
+The optional `runner` input (default `ubuntu-26.04`) picks the runner for Site build and checks only. A
+private caller can pass a machine.dev label of the form `machine/cpu=<n>/tenancy=<spot|on_demand>`, for
+example `machine/cpu=2/tenancy=spot`, which costs less per minute than a hosted runner for this long build.
+The job appends a run-unique id to the label, so each run attempt starts its own runner. Every other job
+stays on `ubuntu-26.04`: the SQL job's database containers run slower there, and a spot runner's start-up
+time outweighs any saving on jobs that take seconds. The config job refuses any other value, so no
+self-hosted fleet label can pass, and refuses a machine.dev label when the calling repository is public.
+Both checks run before the build job can start.
+
 Both site workflows call `site-config.yml` through `./.github/workflows/site-config.yml`. GitHub resolves
 this local reusable workflow from the same commit as its calling workflow, so validation stays on the
 site caller's existing pin. Its checkout reads the site repository. The optional `checkout-ref` input
-selects the source commit to read, without changing the validation implementation's ref.
+selects the source commit to read, without changing the validation implementation's ref. Its optional
+`runner` input (default `ubuntu-26.04`) is the runner check above, which runs before the checkout.
 
 The shared config job runs `node scripts/site-config.mjs --github-output` once from that checkout before
 any install. The CLI validates the config and appends these `key=value` lines to `$GITHUB_OUTPUT`:

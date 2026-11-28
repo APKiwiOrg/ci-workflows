@@ -10,6 +10,11 @@ on:
         required: false
         default: ''
         type: string
+      runner:
+        description: Runner the caller's build job asks for, checked before any job starts on it
+        required: false
+        default: ubuntu-26.04
+        type: string
     outputs:
       app-location:
         description: Validated static build output folder
@@ -51,6 +56,26 @@ jobs:
       analytics: ${{ steps.config.outputs.analytics }}
       infra-params: ${{ steps.config.outputs.infra-params }}
     steps:
+      # Only a hosted image or a machine.dev label passes, so no self-hosted fleet label can, and a public
+      # caller cannot spend machine.dev time. In a called workflow the github context is the caller's.
+      - name: Check runner
+        env:
+          RUNNER: ${{ inputs.runner }}
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+        run: |
+          set -eu
+          if [ "$RUNNER" = ubuntu-26.04 ]; then
+            exit 0
+          fi
+          if [[ ! "$RUNNER" =~ ^machine/cpu=[1-9][0-9]*/tenancy=(spot|on_demand)$ ]]; then
+            echo 'The runner input must be ubuntu-26.04 or machine/cpu=<n>/tenancy=<spot|on_demand>.' >&2
+            exit 1
+          fi
+          if [ "$PRIVATE_REPOSITORY" != true ]; then
+            echo 'A machine.dev runner needs a private calling repository.' >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout-ref }}

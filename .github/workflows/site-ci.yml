@@ -30,6 +30,11 @@ on:
         description: JSON array of selected segments for a partial run (site, sql, infra)
         default: '[]'
         type: string
+      runner:
+        description: Runner for Site build and checks, ubuntu-26.04 or a machine.dev label from a private caller
+        required: false
+        default: ubuntu-26.04
+        type: string
     outputs:
       has-accounts:
         description: Validated accounts capability
@@ -43,11 +48,14 @@ jobs:
     uses: ./.github/workflows/site-config.yml
     permissions:
       contents: read
+    with:
+      runner: ${{ inputs.runner }}
 
   checks:
     needs: config
     name: Site build and checks
-    runs-on: ubuntu-26.04
+    # A machine.dev label gains a run-unique id so the runner it starts serves only this job.
+    runs-on: ${{ startsWith(inputs.runner, 'machine/') && format('{0}/id={1}-{2}-build', inputs.runner, github.run_id, github.run_attempt) || inputs.runner }}
     timeout-minutes: 20
     permissions:
       contents: read

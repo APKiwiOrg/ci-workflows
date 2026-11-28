@@ -41,6 +41,36 @@ sed 's/ubuntu-26.04/[self-hosted, linux]/' .github/workflows/ci.yml > .github/wo
 expect 1 'a self-hosted workflow job'
 rm .github/workflows/self.yml
 
+# A fleet label need not say self-hosted, so only a pinned hosted image or the checked input form passes.
+for label in light '[light]' ubuntu-latest 'machine/cpu=2/tenancy=spot' "\${{ inputs.runner }}" "\${{ inputs.runner || 'ubuntu-26.04' }}"; do
+  printf 'jobs:\n  test:\n    runs-on: %s\n' "$label" > .github/workflows/label.yml
+  expect 1 "a job on $label"
+done
+printf 'jobs:\n  test:\n    runs-on:\n      group: fleet\n' > .github/workflows/label.yml
+expect 1 'a job on a runner group block'
+rm .github/workflows/label.yml
+
+form="\${{ startsWith(inputs.runner, 'machine/') && format('{0}/id={1}-{2}-build', inputs.runner, github.run_id, github.run_attempt) || inputs.runner }}"
+input_workflow() {
+  printf 'on:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: %s\njobs:\n  build:\n    runs-on: %s\n' "$1" "$2" \
+    > .github/workflows/input.yml
+}
+input_workflow ubuntu-26.04 "$form"
+expect 0 'the runner input form with a hosted default'
+input_workflow "'ubuntu-26.04'" "$form"
+expect 0 'the runner input form with a quoted hosted default'
+input_workflow 'machine/cpu=2/tenancy=spot' "$form"
+expect 1 'the runner input form with a machine.dev default'
+input_workflow 'self-hosted' "$form"
+expect 1 'the runner input form with a fleet default'
+input_workflow ubuntu-26.04 "$(printf '%s' "$form" | sed 's/ || inputs.runner }}/ || '\''light'\'' }}/')"
+expect 1 'an altered runner input form'
+printf 'jobs:\n  build:\n    runs-on: %s\n' "$form" > .github/workflows/input.yml
+expect 1 'the runner input form without the input'
+printf 'jobs:\n  config:\n    with:\n      runner:\n        default: ubuntu-26.04\n  build:\n    runs-on: %s\n' "$form" > .github/workflows/input.yml
+expect 1 'the runner input form with its default only under jobs'
+rm .github/workflows/input.yml
+
 # A pinned action is the control for each unpinned case below.
 cat > .github/actions/pinned/action.yml <<EOF
 name: pinned

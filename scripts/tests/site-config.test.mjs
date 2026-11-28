@@ -146,6 +146,48 @@ for (const [path, jobId] of workflows) {
 const [ciPath] = workflows[0]
 const [deployPath] = workflows[1]
 
+describe('the runner guard', () => {
+  const implementation = calledWorkflowPath(ciPath, 'config')
+  const guard = (runner, privateRepository) =>
+    run(fixture(), stepScript(implementation, 'config', 'Check runner'), { RUNNER: runner, PRIVATE_REPOSITORY: privateRepository })
+
+  test('runs first, reading the input and the caller visibility only through env', () => {
+    const steps = jobBlock(implementation, 'config').match(/^ {6}- (?:name|uses): .+$/gmu)
+    assert.equal(steps?.[0].trim(), '- name: Check runner')
+    const block = stepBlock(implementation, 'config', 'Check runner')
+    assert.match(block, /^ {10}RUNNER: \$\{\{ inputs\.runner \}\}$/mu)
+    assert.match(block, /^ {10}PRIVATE_REPOSITORY: \$\{\{ github\.event\.repository\.private \}\}$/mu)
+    assert.match(readFileSync(implementation, 'utf8'), /^ {6}runner:\n(?: {8}.+\n)* {8}default: ubuntu-26\.04$/mu)
+  })
+
+  for (const [runner, privateRepository] of [
+    ['ubuntu-26.04', 'false'],
+    ['ubuntu-26.04', ''],
+    ['machine/cpu=2/tenancy=spot', 'true'],
+    ['machine/cpu=16/tenancy=on_demand', 'true'],
+  ]) {
+    test(`accepts ${runner} when private is '${privateRepository}'`, () => {
+      assert.equal(guard(runner, privateRepository).status, 0)
+    })
+  }
+
+  for (const privateRepository of ['false', '']) {
+    test(`refuses a machine.dev label when private is '${privateRepository}'`, () => {
+      assert.notEqual(guard('machine/cpu=2/tenancy=spot', privateRepository).status, 0)
+    })
+  }
+
+  for (const runner of [
+    'self-hosted', 'light', '[self-hosted, linux, arm64]', 'ubuntu-latest', '',
+    'machine/cpu=2/tenancy=spot/id=1', 'machine/cpu=2/tenancy=spot,self-hosted', 'machine/cpu=2/tenancy=spot\nself-hosted',
+    'machine/cpu=0/tenancy=spot', 'machine/cpu=2/tenancy=reserved', 'machine/gpu=t4/tenancy=spot', ' machine/cpu=2/tenancy=spot',
+  ]) {
+    test(`refuses ${JSON.stringify(runner)} from a private caller`, () => {
+      assert.notEqual(guard(runner, 'true').status, 0)
+    })
+  }
+})
+
 describe('capabilities control the consumer steps', () => {
   test('every CI job depends on validated config before any install', () => {
     for (const id of ['checks', 'sql', 'repo', 'secrets', 'infra']) {

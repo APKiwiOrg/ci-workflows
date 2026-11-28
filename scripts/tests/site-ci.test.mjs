@@ -39,8 +39,29 @@ describe('every job is hardened', () => {
     }
   })
 
-  test('every job runs on the pinned hosted image', () => {
-    for (const id of jobIds) assert.match(job(id), /^ {4}runs-on: ubuntu-26\.04$/mu)
+  test('every job but the build runs on the pinned hosted image', () => {
+    for (const id of jobIds.filter((id) => id !== 'checks')) assert.match(job(id), /^ {4}runs-on: ubuntu-26\.04$/mu)
+  })
+
+  test('the build runs on the runner input, hosted by default, with a run-unique id for machine.dev', () => {
+    assert.match(workflow(), /^ {6}runner:\n(?: {8}.+\n)* {8}default: ubuntu-26\.04$/mu)
+    const source = job('checks').match(/^ {4}runs-on: \$\{\{ (.+) \}\}$/mu)?.[1]
+    assert.ok(source, 'the build job takes its runner from an expression')
+    const runsOn = (runner, attempt = 1) => runInNewContext(source, {
+      inputs: { runner },
+      github: { run_id: 42, run_attempt: attempt },
+      startsWith: (text, prefix) => text.startsWith(prefix),
+      format: (template, ...args) => template.replace(/\{(\d+)\}/gu, (_, index) => String(args[index])),
+    })
+    assert.equal(runsOn('ubuntu-26.04'), 'ubuntu-26.04')
+    const label = runsOn('machine/cpu=2/tenancy=spot')
+    assert.ok(label.startsWith('machine/cpu=2/tenancy=spot/id='), label)
+    assert.notEqual(label, runsOn('machine/cpu=2/tenancy=spot', 2), 'a rerun asks for a new runner')
+  })
+
+  test('config checks the runner input before the build can start on it', () => {
+    assert.match(job('checks'), /^ {4}needs: config$/mu)
+    assert.match(job('config'), /^ {4}with:\n(?: {6}.+\n)* {6}runner: \$\{\{ inputs\.runner \}\}$/mu)
   })
 
   test('the secrets job keeps the full history for gitleaks', () => {
@@ -194,7 +215,7 @@ describe('config controls the site layout', () => {
   test('operational inputs stay available beside scope inputs', () => {
     const inputs = workflow().split('    inputs:\n')[1].split('    outputs:\n')[0]
     assert.deepEqual(inputs.match(/^ {6}[a-z-]+:/gmu)?.map((line) => line.trim()), [
-      'node-version-file:', 'analytics-test-token:', 'bicep-file:', 'full:', 'segments:',
+      'node-version-file:', 'analytics-test-token:', 'bicep-file:', 'full:', 'segments:', 'runner:',
     ])
     for (const id of ['checks', 'sql', 'repo', 'infra']) {
       assert.match(job(id), /node-version-file: \$\{\{ inputs\.node-version-file \}\}/u)

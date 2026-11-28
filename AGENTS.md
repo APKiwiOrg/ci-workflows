@@ -9,8 +9,10 @@ This file holds the rules for changing them.
 
 - Every job runs on a GitHub-hosted runner, pinned to an explicit image (`ubuntu-26.04`), never
   `ubuntu-latest` and never self-hosted. The repository is public, so a pull request could run code on a
-  self-hosted runner, and the org's self-hosted runners are the dev Mac. `scripts/check-workflows.sh` enforces
-  it in the pre-commit hook and in CI.
+  self-hosted runner, and the org's self-hosted runners are the dev Mac. The one exception is a reusable
+  workflow job on a machine.dev label passed by a private caller through a `runner` input that defaults to
+  `ubuntu-26.04` and is checked, before the job starts, to be that image or `machine/cpu=<n>/tenancy=<spot|on_demand>`.
+  Fleet labels stay forbidden. `scripts/check-workflows.sh` enforces it in the pre-commit hook and in CI.
 - Every third-party action and reusable workflow, in a workflow or in an `action.yml` under
   `.github/actions`, is pinned to a full commit SHA with its version in a trailing comment. An `action.yml`
   holds no relative `uses: ./` path, since inside a composite action that is the caller's workspace. The
