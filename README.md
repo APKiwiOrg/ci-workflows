@@ -5,8 +5,9 @@ repository calls it with a small caller, so a fix lands once. The stress workflo
 repositories. The site workflows and the osv-scan report serve the owner's private site repositories, each
 one made from or synced with APKiwiOrg/site-template.
 
-Every reusable workflow here runs on a GitHub-hosted runner, never a self-hosted one. The org's self-hosted
-runners are the dev Mac, and this repository is public. An action runs on its caller's runner. The
+Every reusable workflow here runs on a GitHub-hosted runner, or on the paid ephemeral runner a private
+caller's [runner class](#runner-classes) names, never a self-hosted one. The org's self-hosted runners are the
+dev Mac, and this repository is public. An action runs on its caller's runner. The
 [actions](#actions) give any repository's CI the [stage names](#stage-names) below, one verdict and one
 summary.
 
@@ -91,8 +92,8 @@ gh workflow run stress-test.yml --ref <branch> \
 ```
 
 The summary reports passed, failed and selected-nothing counts. Failing runs upload their logs and results as
-`stress-test-results` for seven days. It bills GitHub-hosted Linux minutes at 1x, so a 50-run proof of a ten
-second test costs about ten minutes.
+`stress-test-results` for seven days. On the hosted fallback it bills GitHub-hosted Linux minutes at 1x, so a
+50-run proof of a ten second test costs about ten minutes.
 
 It builds the caller's single root `.slnx` or `.sln` before the runs, so suites that guard production
 assemblies pass, and falls back to the test project when the root holds no single solution. The optional
@@ -248,20 +249,14 @@ The three operational inputs are `node-version-file` (default `.nvmrc`), `analyt
 The config job always uses `.nvmrc`. The version input applies to the other Node jobs. Cloudflare
 builds and tests receive the fixture analytics token. Builds for other modes have no analytics token.
 
-The optional `runner` input (default `ubuntu-26.04`) picks the runner for Site build and checks only. A
-private caller can pass a machine.dev label of the form `machine/cpu=<n>/tenancy=<spot|on_demand>`, for
-example `machine/cpu=2/tenancy=spot`, which costs less per minute than a hosted runner for this long build.
-The job appends a run-unique id to the label, so each run attempt starts its own runner. Every other job
-stays on `ubuntu-26.04`: the SQL job's database containers run slower there, and a spot runner's start-up
-time outweighs any saving on jobs that take seconds. The config job refuses any other value, so no
-self-hosted fleet label can pass, and refuses a machine.dev label when the calling repository is public.
-Both checks run before the build job can start.
+Each job reads its runner from the caller's [runner classes](#runner-classes). The config job runs the
+runner check before any of them can start.
 
 Both site workflows call `site-config.yml` through `./.github/workflows/site-config.yml`. GitHub resolves
 this local reusable workflow from the same commit as its calling workflow, so validation stays on the
 site caller's existing pin. Its checkout reads the site repository. The optional `checkout-ref` input
-selects the source commit to read, without changing the validation implementation's ref. Its optional
-`runner` input (default `ubuntu-26.04`) is the runner check above, which runs before the checkout.
+selects the source commit to read, without changing the validation implementation's ref. Its first step is
+the [runner check](#runner-classes), which runs before the checkout.
 
 The shared config job runs `node scripts/site-config.mjs --github-output` once from that checkout before
 any install. The CLI validates the config and appends these `key=value` lines to `$GITHUB_OUTPUT`:
@@ -702,6 +697,33 @@ Run it by hand from a site:
 ```bash
 gh workflow run catalog-import.yml --ref main
 ```
+
+## Runner classes
+
+`site-ci`, `site-deploy` and `stress-test` read their runners from the caller's `CI_RUNNER_*` variables, so a
+caller moves a job to another runner by setting a variable, with no input and no workflow change. A called
+workflow sees its caller's variables. An unset variable means `ubuntu-26.04`, and a public repository cannot
+see private organisation variables, so it stays on the hosted image.
+
+| Workflow | Job | Variable |
+| --- | --- | --- |
+| `site-ci` | Site build and checks | `CI_RUNNER_BUILD` |
+| `site-ci` | Test: sql | `CI_RUNNER_DATABASE` |
+| `site-ci` | Test: repo, Test: secrets, Test: infra | `CI_RUNNER_LIGHT` |
+| `site-deploy` | Build site | `CI_RUNNER_BUILD` |
+| `site-deploy` | Deploy and smoke test | `CI_RUNNER_DEPLOY` |
+| `stress-test` | Stress | `CI_RUNNER_STRESS` |
+
+Every other job, and every job of the other workflows, stays on `ubuntu-26.04`. Each job's `runs-on` is
+exactly `${{ vars.CI_RUNNER_<CLASS> || 'ubuntu-26.04' }}`. `scripts/check-workflows.sh` allows only that line
+or a pinned hosted image, and only in a workflow that runs the runner check.
+
+A runner check runs on `ubuntu-26.04` before any class job starts. In the site workflows it is the first step
+of the shared config job, and in `stress-test` it is the `Check runners` job. It accepts an empty value, an
+`ubuntu-N.N` or `ubuntu-N.N-arm` image, or a packed provider label of the form `name/key=value/...`, such as
+`machine/cpu=2/tenancy=spot`. No self-hosted fleet label has that form, so none passes. A provider label is a
+paid runner, so the check also refuses one unless the calling repository is private or internal. It reads
+visibility from the repository API, since a scheduled run's event carries no repository.
 
 ## Stage names
 

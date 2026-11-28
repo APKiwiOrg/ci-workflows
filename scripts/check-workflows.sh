@@ -2,9 +2,10 @@
 # check-workflows.sh - the three rules every workflow and action in this public repository keeps.
 #   1. Every workflow job runs on a pinned GitHub-hosted image, never on a self-hosted runner. The repository
 #      is public, so a pull request could run code on one, and the org's self-hosted runners are the dev Mac.
-#      A fleet label need not say self-hosted, so this is an allowlist. The one other form is exactly
-#      $runner_form below, driven by a `runner` input defaulting to ubuntu-26.04 that the workflow guards to
-#      machine.dev labels from private callers. An action runs on its caller's runner, so this reads workflows only.
+#      A fleet label need not say self-hosted, so this is an allowlist. The one other form reads a runner class
+#      from the caller, exactly ${{ vars.CI_RUNNER_<CLASS> || '<image>' }}, and its workflow must hold the
+#      Check runners step or call site-config.yml, which holds it. An action runs on its caller's runner, so
+#      this reads workflows only.
 #   2. Every third-party action and reusable workflow is pinned to a full commit SHA, in every workflow
 #      under .github/workflows and every action.yml or action.yaml under .github/actions. In a workflow a
 #      local `./` reference is exempt, since it is the same commit as the workflow.
@@ -13,31 +14,27 @@
 # Pure POSIX sh, grep, awk and find, so it runs the same in the pre-commit hook, in CI and by hand.
 fail=0
 
-runner_form=$(cat <<'EOF'
-${{ startsWith(inputs.runner, 'machine/') && format('{0}/id={1}-{2}-build', inputs.runner, github.run_id, github.run_attempt) || inputs.runner }}
-EOF
-)
-
-# Exits 0 when a job's runs-on is neither a pinned hosted image nor the runner input form, naming each one.
+# Exits 0 when a job's runs-on is neither a pinned hosted image nor a checked class line, naming each one.
 has_unhosted() {
-  RUNNER_FORM=$runner_form awk -v file="$1" '
-    function indent(line) { match(line, /^ */); return RLENGTH }
+  awk -v file="$1" '
     function refuse(why) { printf "check-workflows: %s:%d: %s: %s\n", file, NR, why, $0 > "/dev/stderr"; bad = 1 }
-    /^jobs:/ { jobs = 1 }
-    input_depth && $0 !~ /^[[:space:]]*$/ && indent($0) <= input_depth { input_depth = 0 }
-    input_depth && /^[[:space:]]*default:[[:space:]]*["\047]?ubuntu-26\.04["\047]?[[:space:]]*$/ { hosted_default = 1 }
-    !jobs && /^[[:space:]]+runner:[[:space:]]*$/ { input_depth = indent($0) }
+    BEGIN {
+      image = "(ubuntu-[0-9]+\\.[0-9]+(-arm)?|windows-[0-9]+|macos-[0-9]+)"
+      class = "^\\$\\{\\{ vars\\.CI_RUNNER_(LIGHT|BUILD|DATABASE|HEAVY|LONG|DEPLOY|STRESS|GPU|WINDOWS|MACOS) \\|\\| \047" image "\047 \\}\\}$"
+    }
+    /^[[:space:]]*-[[:space:]]+name:[[:space:]]*["\047]?Check runners["\047]?[[:space:]]*$/ { checked = 1 }
+    /^[[:space:]]+uses:[[:space:]]*\.\/\.github\/workflows\/site-config\.yml[[:space:]]*$/ { checked = 1 }
     /^[[:space:]]*runs-on:/ {
       value = $0
       sub(/^[[:space:]]*runs-on:[[:space:]]*/, "", value)
       sub(/[[:space:]]+$/, "", value)
-      if (value ~ /^(ubuntu-[0-9]+\.[0-9]+(-arm)?|windows-[0-9]+|macos-[0-9]+)$/) next
-      if (value == ENVIRON["RUNNER_FORM"]) { form_line = NR; next }
-      refuse("not a pinned GitHub-hosted image")
+      if (value ~ ("^" image "$")) next
+      if (value ~ class) { class_line = NR; next }
+      refuse("not a pinned GitHub-hosted image or a runner class with a hosted fallback")
     }
     END {
-      if (form_line && !hosted_default) {
-        printf "check-workflows: %s:%d: the runner input form needs a runner input defaulting to ubuntu-26.04\n", file, form_line > "/dev/stderr"
+      if (class_line && !checked) {
+        printf "check-workflows: %s:%d: a runner class needs a Check runners step or a site-config.yml call in the same workflow\n", file, class_line > "/dev/stderr"
         bad = 1
       }
       exit !bad

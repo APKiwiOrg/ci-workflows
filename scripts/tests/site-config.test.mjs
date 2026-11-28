@@ -146,44 +146,58 @@ for (const [path, jobId] of workflows) {
 const [ciPath] = workflows[0]
 const [deployPath] = workflows[1]
 
-describe('the runner guard', () => {
+describe('the runner check', () => {
   const implementation = calledWorkflowPath(ciPath, 'config')
-  const guard = (runner, privateRepository) =>
-    run(fixture(), stepScript(implementation, 'config', 'Check runner'), { RUNNER: runner, PRIVATE_REPOSITORY: privateRepository })
+  const classes = ['LIGHT', 'BUILD', 'DATABASE', 'DEPLOY']
+  const check = (value, visibility, name = 'CI_RUNNER_BUILD') => {
+    const folder = fixture()
+    const bin = join(folder, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho ${visibility}\n`, { mode: 0o755 })
+    return run(folder, stepScript(implementation, 'config', 'Check runners'), {
+      PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'owner/site', CLASSES: 'light build database deploy', [name]: value,
+    })
+  }
 
-  test('runs first, reading the input and the caller visibility only through env', () => {
+  test('runs first, reading every class variable only through env', () => {
     const steps = jobBlock(implementation, 'config').match(/^ {6}- (?:name|uses): .+$/gmu)
-    assert.equal(steps?.[0].trim(), '- name: Check runner')
-    const block = stepBlock(implementation, 'config', 'Check runner')
-    assert.match(block, /^ {10}RUNNER: \$\{\{ inputs\.runner \}\}$/mu)
-    assert.match(block, /^ {10}PRIVATE_REPOSITORY: \$\{\{ github\.event\.repository\.private \}\}$/mu)
-    assert.match(readFileSync(implementation, 'utf8'), /^ {6}runner:\n(?: {8}.+\n)* {8}default: ubuntu-26\.04$/mu)
+    assert.equal(steps?.[0].trim(), '- name: Check runners')
+    const block = stepBlock(implementation, 'config', 'Check runners')
+    assert.match(block, /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/mu)
+    assert.match(block, /^ {10}CLASSES: light build database deploy$/mu)
+    for (const name of classes) assert.ok(block.includes(`\n          CI_RUNNER_${name}: \${{ vars.CI_RUNNER_${name} }}\n`), name)
+    assert.doesNotMatch(readFileSync(implementation, 'utf8'), /^ {6}runner:$/mu)
   })
 
-  for (const [runner, privateRepository] of [
-    ['ubuntu-26.04', 'false'],
-    ['ubuntu-26.04', ''],
-    ['machine/cpu=2/tenancy=spot', 'true'],
-    ['machine/cpu=16/tenancy=on_demand', 'true'],
-  ]) {
-    test(`accepts ${runner} when private is '${privateRepository}'`, () => {
-      assert.equal(guard(runner, privateRepository).status, 0)
+  for (const value of ['', 'ubuntu-26.04', 'ubuntu-26.04-arm']) {
+    test(`accepts ${JSON.stringify(value)} from a public caller`, () => {
+      assert.equal(check(value, 'public').status, 0)
     })
   }
 
-  for (const privateRepository of ['false', '']) {
-    test(`refuses a machine.dev label when private is '${privateRepository}'`, () => {
-      assert.notEqual(guard('machine/cpu=2/tenancy=spot', privateRepository).status, 0)
+  for (const visibility of ['private', 'internal']) {
+    test(`accepts a packed provider label from a ${visibility} caller`, () => {
+      assert.equal(check('machine/cpu=2/tenancy=spot', visibility).status, 0)
     })
   }
 
-  for (const runner of [
-    'self-hosted', 'light', '[self-hosted, linux, arm64]', 'ubuntu-latest', '',
-    'machine/cpu=2/tenancy=spot/id=1', 'machine/cpu=2/tenancy=spot,self-hosted', 'machine/cpu=2/tenancy=spot\nself-hosted',
-    'machine/cpu=0/tenancy=spot', 'machine/cpu=2/tenancy=reserved', 'machine/gpu=t4/tenancy=spot', ' machine/cpu=2/tenancy=spot',
-  ]) {
-    test(`refuses ${JSON.stringify(runner)} from a private caller`, () => {
-      assert.notEqual(guard(runner, 'true').status, 0)
+  test('refuses a packed provider label from a public caller', () => {
+    const result = check('machine/cpu=2/tenancy=spot', 'public')
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /CI_RUNNER_BUILD names a paid runner/u)
+  })
+
+  for (const value of ['self-hosted', 'light', 'linux', '[self-hosted]', 'machine', 'machine/cpu=2/tenancy=spot extra']) {
+    test(`refuses ${JSON.stringify(value)} from a private caller`, () => {
+      const result = check(value, 'private')
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /CI_RUNNER_BUILD must be empty/u)
+    })
+  }
+
+  for (const name of classes) {
+    test(`checks CI_RUNNER_${name}`, () => {
+      assert.notEqual(check('self-hosted', 'private', `CI_RUNNER_${name}`).status, 0)
     })
   }
 })

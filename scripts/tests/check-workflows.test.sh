@@ -41,7 +41,7 @@ sed 's/ubuntu-26.04/[self-hosted, linux]/' .github/workflows/ci.yml > .github/wo
 expect 1 'a self-hosted workflow job'
 rm .github/workflows/self.yml
 
-# A fleet label need not say self-hosted, so only a pinned hosted image or the checked input form passes.
+# A fleet label need not say self-hosted, so only a pinned hosted image or a checked class line passes.
 for label in light '[light]' ubuntu-latest 'machine/cpu=2/tenancy=spot' "\${{ inputs.runner }}" "\${{ inputs.runner || 'ubuntu-26.04' }}"; do
   printf 'jobs:\n  test:\n    runs-on: %s\n' "$label" > .github/workflows/label.yml
   expect 1 "a job on $label"
@@ -50,26 +50,25 @@ printf 'jobs:\n  test:\n    runs-on:\n      group: fleet\n' > .github/workflows/
 expect 1 'a job on a runner group block'
 rm .github/workflows/label.yml
 
-form="\${{ startsWith(inputs.runner, 'machine/') && format('{0}/id={1}-{2}-build', inputs.runner, github.run_id, github.run_attempt) || inputs.runner }}"
-input_workflow() {
-  printf 'on:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: %s\njobs:\n  build:\n    runs-on: %s\n' "$1" "$2" \
-    > .github/workflows/input.yml
+class_workflow() {
+  printf 'jobs:\n  runners:\n    runs-on: ubuntu-26.04\n    steps:\n      - name: Check runners\n        run: true\n  build:\n    needs: runners\n    runs-on: %s\n' "$1" \
+    > .github/workflows/class.yml
 }
-input_workflow ubuntu-26.04 "$form"
-expect 0 'the runner input form with a hosted default'
-input_workflow "'ubuntu-26.04'" "$form"
-expect 0 'the runner input form with a quoted hosted default'
-input_workflow 'machine/cpu=2/tenancy=spot' "$form"
-expect 1 'the runner input form with a machine.dev default'
-input_workflow 'self-hosted' "$form"
-expect 1 'the runner input form with a fleet default'
-input_workflow ubuntu-26.04 "$(printf '%s' "$form" | sed 's/ || inputs.runner }}/ || '\''light'\'' }}/')"
-expect 1 'an altered runner input form'
-printf 'jobs:\n  build:\n    runs-on: %s\n' "$form" > .github/workflows/input.yml
-expect 1 'the runner input form without the input'
-printf 'jobs:\n  config:\n    with:\n      runner:\n        default: ubuntu-26.04\n  build:\n    runs-on: %s\n' "$form" > .github/workflows/input.yml
-expect 1 'the runner input form with its default only under jobs'
-rm .github/workflows/input.yml
+class_workflow "\${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}"
+expect 0 'a class line with the runner check'
+printf 'jobs:\n  config:\n    uses: ./.github/workflows/site-config.yml\n  build:\n    needs: config\n    runs-on: %s\n' \
+  "\${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}" > .github/workflows/class.yml
+expect 0 'a class line behind the site-config call'
+printf 'jobs:\n  build:\n    runs-on: %s\n' "\${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}" > .github/workflows/class.yml
+expect 1 'a class line in a workflow without the runner check'
+for line in "\${{ vars.CI_RUNNER_FLEET || 'ubuntu-26.04' }}" "\${{ vars.CI_RUNNER_BUILD || 'ubuntu-latest' }}" \
+  "\${{ vars.CI_RUNNER_BUILD }}" "\${{ fromJSON(vars.CI_RUNNER_BUILD) }}" \
+  "\${{ fromJSON(vars.CI_RUNNER_BUILD || '\"ubuntu-26.04\"') }}" "\${{ vars.CI_RUNNER_BUILD || 'light' }}" \
+  'machine/cpu=2/tenancy=spot'; do
+  class_workflow "$line"
+  expect 1 "a checked job on $line"
+done
+rm .github/workflows/class.yml
 
 # A pinned action is the control for each unpinned case below.
 cat > .github/actions/pinned/action.yml <<EOF

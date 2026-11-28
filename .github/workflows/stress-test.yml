@@ -1,9 +1,10 @@
 name: stress-test
 
 # THE shared stress workflow for every APKiwiOrg repository. A repository calls it from a small caller of its own
-# (see README.md), so there is one implementation, and every run happens on a GitHub-hosted runner in the
-# CALLER's Actions, checking out the caller's ref. Nothing ever runs on the dev Mac or the self-hosted fleet,
-# which is the dev Mac.
+# (see README.md), so there is one implementation, and every run happens in the CALLER's Actions, checking out
+# the caller's ref, on the runner the caller's stress class names. That runner is GitHub-hosted unless the
+# caller sets CI_RUNNER_STRESS to a paid ephemeral runner. Nothing ever runs on the dev Mac or the self-hosted
+# fleet, which is the dev Mac.
 #
 # A load or stress run needs the owner's explicit permission before it starts (shared rule
 # no-local-stress-load). Ask first, then dispatch the caller:
@@ -77,9 +78,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  stress:
-    # GitHub-hosted on purpose, never [self-hosted]: the self-hosted fleet is the dev Mac.
+  # No fleet label has a slash, so this allowlist refuses every fleet label. Visibility comes from the API
+  # because a scheduled caller's event carries no repository.
+  runners:
+    name: Check runners
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLASSES: stress
+          CI_RUNNER_STRESS: ${{ vars.CI_RUNNER_STRESS }}
+        run: |
+          set -eu
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          for class in $CLASSES; do
+            name="CI_RUNNER_$(printf '%s' "$class" | tr '[:lower:]' '[:upper:]')"
+            value=$(printenv "$name" || true)
+            if [ -z "$value" ] || [[ "$value" =~ ^ubuntu-[0-9]+\.[0-9]+(-arm)?$ ]]; then
+              continue
+            fi
+            if [[ ! "$value" =~ ^[a-z][a-z0-9-]*(/[a-z_]+=[A-Za-z0-9_.,-]+)+$ ]]; then
+              echo "$name must be empty, a GitHub-hosted ubuntu image or a packed provider label such as machine/cpu=2/tenancy=spot." >&2
+              exit 1
+            fi
+            if [ "$visibility" != private ] && [ "$visibility" != internal ]; then
+              echo "$name names a paid runner, which needs a private calling repository." >&2
+              exit 1
+            fi
+          done
+
+  stress:
+    # The caller's stress class, GitHub-hosted unless CI_RUNNER_STRESS names a paid ephemeral runner, and
+    # never [self-hosted]: the self-hosted fleet is the dev Mac.
+    needs: runners
+    runs-on: ${{ vars.CI_RUNNER_STRESS || 'ubuntu-26.04' }}
     timeout-minutes: ${{ inputs.compare-ref != '' && 180 || 90 }}
     env:
       GITHUB_PACKAGES_PAT: ${{ secrets.packages-token }}
@@ -111,7 +145,6 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Cache NuGet packages
-        if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages

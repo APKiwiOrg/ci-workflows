@@ -37,7 +37,13 @@ compare_ref = inputs.get('compare-ref', {})
 need(compare_ref.get('type') == 'string' and compare_ref.get('default') == ''
      and compare_ref.get('required') is False, 'compare-ref is an optional string defaulting to empty')
 job = workflow['jobs']['stress']
-need(job['runs-on'] == 'ubuntu-26.04', 'job stays on ubuntu-26.04')
+need(job['runs-on'] == "${{ vars.CI_RUNNER_STRESS || 'ubuntu-26.04' }}", 'job reads the stress class with the hosted fallback')
+need(job.get('needs') == 'runners', 'job waits for the runner check')
+runners = workflow['jobs']['runners']
+need(runners['runs-on'] == 'ubuntu-26.04' and runners['steps'][0].get('name') == 'Check runners'
+     and runners['steps'][0]['env'].get('CLASSES') == 'stress'
+     and runners['steps'][0]['env'].get('CI_RUNNER_STRESS') == '${{ vars.CI_RUNNER_STRESS }}',
+     'the hosted runner check reads the stress class through env')
 need(job['timeout-minutes'] == "${{ inputs.compare-ref != '' && 180 || 90 }}",
      'job timeout is 180 in compare mode and 90 otherwise')
 steps = {step.get('name'): step for step in job['steps']}

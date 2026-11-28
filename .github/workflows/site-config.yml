@@ -10,11 +10,6 @@ on:
         required: false
         default: ''
         type: string
-      runner:
-        description: Runner the caller's build job asks for, checked before any job starts on it
-        required: false
-        default: ubuntu-26.04
-        type: string
     outputs:
       app-location:
         description: Validated static build output folder
@@ -56,25 +51,34 @@ jobs:
       analytics: ${{ steps.config.outputs.analytics }}
       infra-params: ${{ steps.config.outputs.infra-params }}
     steps:
-      # Only a hosted image or a machine.dev label passes, so no self-hosted fleet label can, and a public
-      # caller cannot spend machine.dev time. In a called workflow the github context is the caller's.
-      - name: Check runner
+      # No fleet label has a slash, so this allowlist refuses every fleet label. Visibility comes from the
+      # API because a scheduled caller's event carries no repository.
+      - name: Check runners
         env:
-          RUNNER: ${{ inputs.runner }}
-          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+          GH_TOKEN: ${{ github.token }}
+          CLASSES: light build database deploy
+          CI_RUNNER_LIGHT: ${{ vars.CI_RUNNER_LIGHT }}
+          CI_RUNNER_BUILD: ${{ vars.CI_RUNNER_BUILD }}
+          CI_RUNNER_DATABASE: ${{ vars.CI_RUNNER_DATABASE }}
+          CI_RUNNER_DEPLOY: ${{ vars.CI_RUNNER_DEPLOY }}
         run: |
           set -eu
-          if [ "$RUNNER" = ubuntu-26.04 ]; then
-            exit 0
-          fi
-          if [[ ! "$RUNNER" =~ ^machine/cpu=[1-9][0-9]*/tenancy=(spot|on_demand)$ ]]; then
-            echo 'The runner input must be ubuntu-26.04 or machine/cpu=<n>/tenancy=<spot|on_demand>.' >&2
-            exit 1
-          fi
-          if [ "$PRIVATE_REPOSITORY" != true ]; then
-            echo 'A machine.dev runner needs a private calling repository.' >&2
-            exit 1
-          fi
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          for class in $CLASSES; do
+            name="CI_RUNNER_$(printf '%s' "$class" | tr '[:lower:]' '[:upper:]')"
+            value=$(printenv "$name" || true)
+            if [ -z "$value" ] || [[ "$value" =~ ^ubuntu-[0-9]+\.[0-9]+(-arm)?$ ]]; then
+              continue
+            fi
+            if [[ ! "$value" =~ ^[a-z][a-z0-9-]*(/[a-z_]+=[A-Za-z0-9_.,-]+)+$ ]]; then
+              echo "$name must be empty, a GitHub-hosted ubuntu image or a packed provider label such as machine/cpu=2/tenancy=spot." >&2
+              exit 1
+            fi
+            if [ "$visibility" != private ] && [ "$visibility" != internal ]; then
+              echo "$name names a paid runner, which needs a private calling repository." >&2
+              exit 1
+            fi
+          done
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

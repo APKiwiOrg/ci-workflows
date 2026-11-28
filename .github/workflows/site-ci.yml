@@ -30,11 +30,6 @@ on:
         description: JSON array of selected segments for a partial run (site, sql, infra)
         default: '[]'
         type: string
-      runner:
-        description: Runner for Site build and checks, ubuntu-26.04 or a machine.dev label from a private caller
-        required: false
-        default: ubuntu-26.04
-        type: string
     outputs:
       has-accounts:
         description: Validated accounts capability
@@ -48,14 +43,11 @@ jobs:
     uses: ./.github/workflows/site-config.yml
     permissions:
       contents: read
-    with:
-      runner: ${{ inputs.runner }}
 
   checks:
     needs: config
     name: Site build and checks
-    # A machine.dev label gains a run-unique id so the runner it starts serves only this job.
-    runs-on: ${{ startsWith(inputs.runner, 'machine/') && format('{0}/id={1}-{2}-build', inputs.runner, github.run_id, github.run_attempt) || inputs.runner }}
+    runs-on: ${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -186,7 +178,7 @@ jobs:
   sql:
     name: 'Test: sql'
     needs: config
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER_DATABASE || 'ubuntu-26.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -276,7 +268,7 @@ jobs:
   repo:
     needs: config
     name: 'Test: repo'
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -321,7 +313,7 @@ jobs:
   secrets:
     needs: config
     name: 'Test: secrets'
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -347,7 +339,7 @@ jobs:
     needs: config
     if: inputs.full || contains(fromJSON(inputs.segments), 'infra')
     name: 'Test: infra'
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}
     timeout-minutes: 10
     permissions:
       contents: read

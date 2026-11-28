@@ -184,7 +184,7 @@ jobs:
   build:
     name: Build site
     needs: [guard, config]
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -251,7 +251,7 @@ jobs:
     name: Deploy and smoke test
     needs: [guard, config, build]
     environment: production
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER_DEPLOY || 'ubuntu-26.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
