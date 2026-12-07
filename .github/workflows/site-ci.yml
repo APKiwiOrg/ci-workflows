@@ -219,7 +219,7 @@ jobs:
           # Pin the stored OCI manifest because MCR's converted Docker v2 digest cannot be pulled by digest.
           docker run -d --name accounts-sql -p 127.0.0.1:1433:1433 \
             --env ACCEPT_EULA=Y --env MSSQL_SA_PASSWORD \
-            mcr.microsoft.com/mssql/server@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f # 2022-latest
+            mcr.microsoft.com/mssql/server@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd # 2022-CU27-GDR2-ubuntu-22.04
           for attempt in $(seq 1 30); do
             if SQLCMDPASSWORD="$sql_password" docker exec --env SQLCMDPASSWORD accounts-sql \
               /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 -t 2 -Q 'SELECT 1' > /dev/null 2>&1; then
