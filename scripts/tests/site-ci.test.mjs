@@ -277,7 +277,7 @@ describe('accounts SQL integration job', () => {
     assert.ok(start.args.includes('ACCEPT_EULA=Y'))
     assert.ok(start.args.includes('127.0.0.1:1433:1433'))
     assert.match(start.args.at(-1), /^mcr\.microsoft\.com\/mssql\/server@sha256:[a-f0-9]{64}$/u)
-    assert.match(stepScript(workflowPath, 'sql', 'Start SQL Server'), /mcr\.microsoft\.com\/mssql\/server@sha256:[a-f0-9]{64} # 2022-latest$/mu)
+    assert.match(stepScript(workflowPath, 'sql', 'Start SQL Server'), /mcr\.microsoft\.com\/mssql\/server@sha256:[a-f0-9]{64} # 2022-CU[0-9]+(?:-GDR[0-9]+)?-ubuntu-22\.04$/mu)
     assert.doesNotMatch(job('sql'), /^ {4}services:/mu)
     assert.ok(start.password.length >= 8 && start.password.length <= 128)
     for (const pattern of [/[A-Z]/u, /[a-z]/u, /[0-9]/u, /[^A-Za-z0-9]/u]) assert.match(start.password, pattern)
