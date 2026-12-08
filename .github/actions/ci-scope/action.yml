@@ -26,8 +26,8 @@ inputs:
       Events whose passing run may be the base a push is compared with, a space separated subset of
       push, schedule, workflow_dispatch and merge_group. Empty means push, schedule and workflow_dispatch.
       Leave out workflow_dispatch when a manual run takes inputs that narrow what it tests. Add merge_group
-      when the branch lands through a merge queue, so a push of a commit its merge group run passed tests
-      nothing again.
+      when the branch lands through a merge queue, so a push of a commit its merge group run passed, built on
+      the last passing commit, tests nothing again.
     required: false
     default: ''
 

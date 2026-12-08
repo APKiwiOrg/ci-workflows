@@ -779,10 +779,13 @@ a full run until a run passes. The reason names the base, for example
 with its base, so only the pull request's own changes count. A merge group compares two-dot with its base,
 because the queue builds the group's head on that base, so only the queued changes count.
 
-A merge queue puts on the branch the very commit its merge group run tested. When `base-events` names
-`merge_group`, a push also reads the workflow's completed merge group runs on its own commit, and a passing one
-is its base, so the push that lands a tested group has nothing left to test. A failed lookup only loses that
-base, and a failed `schedule` or `workflow_dispatch` run still makes the push full.
+A merge queue puts on the branch the very commit its merge group run tested, built on the queue's base, which
+is that commit's first parent. When `base-events` names `merge_group` and the push's last passing run is on that
+first parent, a passing merge group run of the workflow on the push's own commit is its base, so the push that
+lands a tested group has nothing left to test. When the queue's base never passed, for example after a failed
+push, the push compares with its last passing run as usual, so the changes the failed run left untested stay
+selected. A failed lookup only loses that base, and a failed `schedule` or `workflow_dispatch` run still makes
+the push full.
 
 | Input | Default | Meaning |
 | --- | --- | --- |

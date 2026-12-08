@@ -48,13 +48,15 @@ ignore: docs/** **/*.md
 class FakeGit(object):
     """Stands in for git. Knows which commits the clone holds and which a fetch can bring in."""
 
-    def __init__(self, present=(), fetchable=(), diff=b"", diff_code=0, ancestors=()):
+    def __init__(self, present=(), fetchable=(), diff=b"", diff_code=0, ancestors=(), first_parent=None):
         self.present = set(present)
         self.fetchable = set(fetchable)
         # Commits that are ancestors of HEAD, as `merge-base --is-ancestor` answers.
         self.ancestors = set(ancestors)
         self.diff = diff
         self.diff_code = diff_code
+        # HEAD's first parent, as `rev-parse HEAD^1` answers. None is a root commit.
+        self.first_parent = first_parent
         self.calls = []
 
     def __call__(self, args):
@@ -71,6 +73,8 @@ class FakeGit(object):
             return self.diff_code, self.diff
         if args[:2] == ["merge-base", "--is-ancestor"] and args[3] == HEAD:
             return (0 if args[2] in self.ancestors else 1), b""
+        if args[0] == "rev-parse" and args[-1] == HEAD + "^1":
+            return (0, (self.first_parent + "\n").encode("ascii")) if self.first_parent else (1, b"")
         raise AssertionError("unexpected git call: %r" % (args,))
 
 
@@ -492,11 +496,22 @@ class DecideTests(unittest.TestCase):
     def test_push_of_the_commit_its_merge_group_run_passed_selects_nothing(self):
         fetch = PagedFetch({RUNS_PATH: [passing_run(1, BASE, "2026-01-19T10:00:00Z")],
                             MERGE_GROUP_PATH: [passing_run(5, HEAD, "2026-01-19T11:00:00Z", event="merge_group")]})
-        git = FakeGit(present=[BASE, HEAD], ancestors=[BASE, HEAD], diff=b"")
+        git = FakeGit(present=[BASE, HEAD], ancestors=[BASE, HEAD], diff=b"", first_parent=BASE)
         result, git = self.push(git=git, fetch=fetch, workflow=QUEUED)
         self.assertEqual(result, scope.Scope(
             False, [], "0 files changed since the last passing run (bbbbbbb). No segment affected", 0))
         self.assertEqual(git.calls[-1], ["diff", "--name-only", "-z", "--no-renames", HEAD + ".." + HEAD])
+
+    def test_merge_group_run_on_a_base_whose_push_failed_is_not_the_base(self):
+        fetch = PagedFetch({RUNS_PATH: [passing_run(1, BASE, "2026-01-19T10:00:00Z"),
+                                        passing_run(2, OTHER, "2026-01-19T10:30:00Z", conclusion="failure")],
+                            MERGE_GROUP_PATH: [passing_run(5, HEAD, "2026-01-19T11:00:00Z", event="merge_group")]})
+        git = FakeGit(present=[BASE, OTHER, HEAD], ancestors=[BASE, OTHER, HEAD], diff=names("src/core/a.py"),
+                      first_parent=OTHER)
+        result, git = self.push(git=git, fetch=fetch, workflow=QUEUED)
+        self.assertEqual(result, scope.Scope(
+            False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
+        self.assertEqual(git.calls[-1], ["diff", "--name-only", "-z", "--no-renames", BASE + ".." + HEAD])
 
     def test_control_merge_group_left_out_of_base_events_is_never_looked_up(self):
         fetch = PagedFetch({RUNS_PATH: [passing_run()],
@@ -508,14 +523,15 @@ class DecideTests(unittest.TestCase):
     def test_merge_group_run_on_a_commit_off_the_branch_is_not_the_base(self):
         fetch = PagedFetch({RUNS_PATH: [passing_run()],
                             MERGE_GROUP_PATH: [passing_run(5, OTHER, "2026-01-19T11:00:00Z", event="merge_group")]})
-        git = FakeGit(present=[BASE, OTHER], ancestors=[BASE], diff=names("src/core/a.py"))
+        git = FakeGit(present=[BASE, OTHER], ancestors=[BASE], diff=names("src/core/a.py"), first_parent=BASE)
         result, _ = self.push(git=git, fetch=fetch, workflow=QUEUED)
         self.assertEqual(result, scope.Scope(
             False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
 
     def test_failed_merge_group_lookup_falls_back_to_the_branch_runs(self):
         fetch = PagedFetch({RUNS_PATH: [passing_run()], MERGE_GROUP_PATH: scope.github_api.ApiError("HTTP 403")})
-        result, _ = self.push(fetch=fetch, workflow=QUEUED)
+        git = FakeGit(present=[BASE], ancestors=[BASE], diff=names("src/core/a.py"), first_parent=BASE)
+        result, _ = self.push(git=git, fetch=fetch, workflow=QUEUED)
         self.assertEqual(result, scope.Scope(
             False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
 

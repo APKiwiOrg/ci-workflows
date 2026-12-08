@@ -272,6 +272,24 @@ def _merge_group_runs(workflow, head, fetch):
     return runs if isinstance(runs, list) else []
 
 
+def _first_parent(head, git):
+    # type: (str, GitRunner) -> Optional[str]
+    code, out = git(["rev-parse", "--verify", "--quiet", head + "^1"])
+    parent = out.decode("ascii", "replace").strip() if code == 0 else ""
+    return parent if _is_sha(parent) else None
+
+
+def _queue_tested(workflow, head, base, fetch, git):
+    # type: (Workflow, str, str, github_api.Fetch, GitRunner) -> bool
+    """True when a passing merge group run of the workflow tested HEAD as built on the push's own base."""
+    # The queue builds HEAD on its base, so HEAD's first parent is the commit the group run compared with. Any
+    # other base left changes between the two untested, such as those of a push that failed.
+    if _first_parent(head, git) != base:
+        return False
+    return any(run.get("conclusion") == "success" and run.get("head_sha") == head and _counts(run, workflow)
+               for run in _merge_group_runs(workflow, head, fetch))
+
+
 def last_passing_base(workflow, head, fetch, git):
     # type: (Workflow, str, github_api.Fetch, GitRunner) -> Tuple[Optional[str], str]
     """Walk the workflow's completed runs on the branch from newest to oldest. The first passing run whose
@@ -294,8 +312,6 @@ def last_passing_base(workflow, head, fetch, git):
             raise github_api.ApiError("the answer holds no run list")
     except Exception as error:  # noqa: BLE001 Any doubt about the base means a full run.
         return None, "Full run: the last passing run could not be read (%s)" % error
-    if "merge_group" in workflow.base_events and _is_sha(head):
-        runs = runs + _merge_group_runs(workflow, head, fetch)
     counted = sorted((run for run in runs if _counts(run, workflow)), key=_created, reverse=True)
     # A failed push run needs nothing here: the change that broke it is still in the diff.
     failed = [run for run in counted if _failed_full(run)]
@@ -313,6 +329,8 @@ def last_passing_base(workflow, head, fetch, git):
             late = [other for other in failed if started is None or _finished(other) >= started]
             if late:
                 return None, _failed_reason(workflow, late[0])
+            if "merge_group" in workflow.base_events and _queue_tested(workflow, head, sha, fetch, git):
+                return head, ""
             return sha, ""
     return None, "Full run: no passing run of this workflow on %s to compare with" % workflow.branch
 
