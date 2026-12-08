@@ -32,6 +32,9 @@ REPO = "example-org/example-app"
 RUN_ID = "900"
 WORKFLOW = scope.Workflow(REPO, ".github/workflows/ci.yml", "main", RUN_ID)
 RUNS_PATH = "/repos/%s/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=20" % REPO
+MERGE_GROUP_PATH = ("/repos/%s/actions/workflows/ci.yml/runs?event=merge_group&head_sha=%s&status=completed"
+                    "&per_page=20" % (REPO, "b" * 40))
+QUEUED = WORKFLOW._replace(base_events=("push", "schedule", "workflow_dispatch", "merge_group"))
 
 RULES_TEXT = """\
 # comment
@@ -87,6 +90,23 @@ class FakeFetch(object):
         if path != self.path:
             raise scope.github_api.ApiError("HTTP 404 for " + path)
         return self.answer
+
+
+class PagedFetch(object):
+    """Stands in for the API with one answer per path. An exception answer is raised, an unknown path is a 404."""
+
+    def __init__(self, pages):
+        self.pages = pages
+        self.calls = []
+
+    def __call__(self, path):
+        self.calls.append(path)
+        answer = self.pages.get(path)
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is None:
+            raise scope.github_api.ApiError("HTTP 404 for " + path)
+        return {"total_count": len(answer), "workflow_runs": list(answer)}
 
 
 def passing_run(run_id=1, sha=BASE, created="2026-01-19T10:00:00Z", conclusion="success", event="push",
@@ -316,6 +336,16 @@ class PullRequestBaseTests(unittest.TestCase):
         self.assertIsNone(scope.pull_request_base({"pull_request": {"base": {"sha": ZEROS}}}))
 
 
+class MergeGroupBaseTests(unittest.TestCase):
+    def test_base_sha(self):
+        self.assertEqual(scope.merge_group_base({"merge_group": {"base_sha": BASE, "head_sha": HEAD}}), BASE)
+
+    def test_base_that_is_not_a_sha(self):
+        for value in ("--upload-pack=x", ZEROS, None):
+            with self.subTest(value=value):
+                self.assertIsNone(scope.merge_group_base({"merge_group": {"base_sha": value}}))
+
+
 class WorkflowFromEnvTests(unittest.TestCase):
     def test_reads_the_workflow_path_branch_and_run(self):
         env = {"GITHUB_REPOSITORY": REPO, "GITHUB_REF_NAME": "main", "GITHUB_RUN_ID": RUN_ID,
@@ -334,11 +364,13 @@ class WorkflowFromEnvTests(unittest.TestCase):
         self.assertEqual(scope.workflow_from_env({"CI_SCOPE_BASE_EVENTS": " push  schedule push "}).base_events,
                          ("push", "schedule"))
 
-    def test_control_no_base_events_keeps_every_event_that_can_be_a_base(self):
+    def test_control_no_base_events_keeps_the_default_events_without_merge_group(self):
         for value in (None, "", "  "):
             with self.subTest(value=value):
                 env = {} if value is None else {"CI_SCOPE_BASE_EVENTS": value}
-                self.assertEqual(scope.workflow_from_env(env).base_events, scope.BASE_EVENTS)
+                self.assertEqual(scope.workflow_from_env(env).base_events, scope.DEFAULT_BASE_EVENTS)
+        self.assertNotIn("merge_group", scope.DEFAULT_BASE_EVENTS)
+        self.assertIn("merge_group", scope.BASE_EVENTS)
 
 
 class DecideTests(unittest.TestCase):
@@ -456,6 +488,45 @@ class DecideTests(unittest.TestCase):
         result, _ = self.push(workflow=WORKFLOW._replace(base_events=("push",)))
         self.assertEqual(result.segments, ["unit"])
         self.assertFalse(result.full)
+
+    def test_push_of_the_commit_its_merge_group_run_passed_selects_nothing(self):
+        fetch = PagedFetch({RUNS_PATH: [passing_run(1, BASE, "2026-01-19T10:00:00Z")],
+                            MERGE_GROUP_PATH: [passing_run(5, HEAD, "2026-01-19T11:00:00Z", event="merge_group")]})
+        git = FakeGit(present=[BASE, HEAD], ancestors=[BASE, HEAD], diff=b"")
+        result, git = self.push(git=git, fetch=fetch, workflow=QUEUED)
+        self.assertEqual(result, scope.Scope(
+            False, [], "0 files changed since the last passing run (bbbbbbb). No segment affected", 0))
+        self.assertEqual(git.calls[-1], ["diff", "--name-only", "-z", "--no-renames", HEAD + ".." + HEAD])
+
+    def test_control_merge_group_left_out_of_base_events_is_never_looked_up(self):
+        fetch = PagedFetch({RUNS_PATH: [passing_run()],
+                            MERGE_GROUP_PATH: [passing_run(5, HEAD, "2026-01-19T11:00:00Z", event="merge_group")]})
+        result, _ = self.push(fetch=fetch)
+        self.assertEqual(result.segments, ["unit"])
+        self.assertEqual(fetch.calls, [RUNS_PATH])
+
+    def test_merge_group_run_on_a_commit_off_the_branch_is_not_the_base(self):
+        fetch = PagedFetch({RUNS_PATH: [passing_run()],
+                            MERGE_GROUP_PATH: [passing_run(5, OTHER, "2026-01-19T11:00:00Z", event="merge_group")]})
+        git = FakeGit(present=[BASE, OTHER], ancestors=[BASE], diff=names("src/core/a.py"))
+        result, _ = self.push(git=git, fetch=fetch, workflow=QUEUED)
+        self.assertEqual(result, scope.Scope(
+            False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
+
+    def test_failed_merge_group_lookup_falls_back_to_the_branch_runs(self):
+        fetch = PagedFetch({RUNS_PATH: [passing_run()], MERGE_GROUP_PATH: scope.github_api.ApiError("HTTP 403")})
+        result, _ = self.push(fetch=fetch, workflow=QUEUED)
+        self.assertEqual(result, scope.Scope(
+            False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
+
+    def test_full_run_failing_after_the_merge_group_pass_is_a_full_run(self):
+        fetch = PagedFetch({RUNS_PATH: [passing_run(1, BASE, "2026-01-19T10:00:00Z"),
+                                        failed_full_run(2, BASE, "2026-01-19T10:30:00Z",
+                                                        updated="2026-01-19T12:00:00Z")],
+                            MERGE_GROUP_PATH: [passing_run(5, HEAD, "2026-01-19T11:00:00Z", event="merge_group")]})
+        git = FakeGit(present=[BASE, HEAD], ancestors=[BASE, HEAD], diff=b"")
+        result, _ = self.push(git=git, fetch=fetch, workflow=QUEUED)
+        self.assertTrue(result.full)
 
     # A run full by its event that failed has no change in the next diff to explain it, so it keeps the
     # next push full until a run passes.
@@ -702,9 +773,24 @@ class DecideTests(unittest.TestCase):
         result = self.pull_request(git, event={})
         self.assertEqual(result, scope.Scope(True, ["api", "unit"], "Full run: no base commit to compare", None))
 
+    def test_merge_group_diffs_two_dot_from_its_base_without_the_api(self):
+        git = FakeGit(present=[BASE], diff=names("src/api/a.py"))
+        fetch = FakeFetch([passing_run()])
+        result = scope.decide("merge_group", {"merge_group": {"base_sha": BASE, "head_sha": HEAD}}, "branch",
+                              RULES_TEXT, HEAD, git, fetch, WORKFLOW, ".github/ci-scope.txt")
+        self.assertEqual(result, scope.Scope(False, ["api"], "1 file changed. Segments: api", 1))
+        self.assertEqual(git.calls[-1], ["diff", "--name-only", "-z", "--no-renames", BASE + ".." + HEAD])
+        self.assertEqual(fetch.calls, [])
+
+    def test_merge_group_without_a_base_is_a_full_run(self):
+        git = FakeGit(present=[BASE], diff=names("src/core/a.py"))
+        result = scope.decide("merge_group", {}, "branch", RULES_TEXT, HEAD, git, FakeFetch([passing_run()]),
+                              WORKFLOW, ".github/ci-scope.txt")
+        self.assertEqual(result, scope.Scope(True, ["api", "unit"], "Full run: no base commit to compare", None))
+
     def test_other_event_has_no_base(self):
         git = FakeGit(present=[BASE], diff=names("src/core/a.py"))
-        result = scope.decide("merge_group", {"before": BASE}, "branch", RULES_TEXT, HEAD, git,
+        result = scope.decide("repository_dispatch", {"before": BASE}, "branch", RULES_TEXT, HEAD, git,
                               FakeFetch([passing_run()]), WORKFLOW, ".github/ci-scope.txt")
         self.assertEqual(result, scope.Scope(True, ["api", "unit"], "Full run: no base commit to compare", None))
 

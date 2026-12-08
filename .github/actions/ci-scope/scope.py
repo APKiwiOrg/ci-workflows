@@ -26,7 +26,7 @@ A caller can name the events whose passing run may be that base, since a manual 
 pass without testing what a push tests.
 
 Inputs come from the environment: CI_SCOPE_RULES (the rules file path), CI_SCOPE_BASE_EVENTS (those events,
-space separated, empty for push, schedule and workflow_dispatch), CI_API_TOKEN and the runner's
+space separated, empty for push, schedule and workflow_dispatch, with merge_group allowed), CI_API_TOKEN and the runner's
 GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REF_TYPE, GITHUB_REF_NAME, GITHUB_SHA, GITHUB_REPOSITORY,
 GITHUB_WORKFLOW_REF, GITHUB_RUN_ID, GITHUB_API_URL and GITHUB_OUTPUT. Outputs are appended to GITHUB_OUTPUT
 as full, segments (compact JSON), reason and changed. Python 3.8 or later, standard library only.
@@ -50,8 +50,11 @@ FULL_EVENTS = ("schedule", "workflow_dispatch")
 RESERVED = ("full", "ignore")
 NO_BASE = "Full run: no base commit to compare"
 # Events whose passing run tested this branch's own commit, so its commit can be a push's base. A pull
-# request run tested a merge commit, which is not on the branch.
-BASE_EVENTS = ("push", "schedule", "workflow_dispatch")
+# request run tested a merge commit, which is not on the branch. A merge queue puts on the branch the very
+# commit its merge group run tested.
+BASE_EVENTS = ("push", "schedule", "workflow_dispatch", "merge_group")
+# merge_group is opt-in: only a branch behind a merge queue has such runs, and finding them costs a lookup.
+DEFAULT_BASE_EVENTS = ("push", "schedule", "workflow_dispatch")
 # Conclusions of a run full by its event that keep the next push full. Cancelled and skipped runs found
 # nothing red.
 FAILED = ("failure", "timed_out")
@@ -75,7 +78,7 @@ class Workflow(NamedTuple):
     run_id: str
     # Events whose passing run may be a push's base. A caller narrows this when one of its events can pass
     # without testing what a push tests, such as a manual dispatch that takes inputs.
-    base_events: Tuple[str, ...] = BASE_EVENTS
+    base_events: Tuple[str, ...] = DEFAULT_BASE_EVENTS
 
 
 class Rules(NamedTuple):
@@ -214,6 +217,12 @@ def pull_request_base(event):
     return base if _is_sha(base) else None
 
 
+def merge_group_base(event):
+    # type: (dict) -> Optional[str]
+    base = (event.get("merge_group") or {}).get("base_sha")
+    return base if _is_sha(base) else None
+
+
 def _counts(run, workflow):
     """True when the run is of this workflow on this repository's own code, by an event that tested the
     branch, and is not this run."""
@@ -251,6 +260,18 @@ def _failed_reason(workflow, run):
     return "Full run: the last full run on %s failed (%s)" % (workflow.branch, _run_link(run))
 
 
+def _merge_group_runs(workflow, head, fetch):
+    # type: (Workflow, str, github_api.Fetch) -> List[dict]
+    """The workflow's completed merge group runs on HEAD itself, which the branch query cannot list."""
+    path = "/repos/%s/actions/workflows/%s/runs?event=merge_group&head_sha=%s&status=completed&per_page=%d" % (
+        workflow.repo, urllib.parse.quote(posixpath.basename(workflow.path), safe=""), head, RUNS_PER_PAGE)
+    try:
+        runs = fetch(path).get("workflow_runs")
+    except Exception:  # noqa: BLE001 The branch runs still give a base, so a failed lookup only loses this one.
+        return []
+    return runs if isinstance(runs, list) else []
+
+
 def last_passing_base(workflow, head, fetch, git):
     # type: (Workflow, str, github_api.Fetch, GitRunner) -> Tuple[Optional[str], str]
     """Walk the workflow's completed runs on the branch from newest to oldest. The first passing run whose
@@ -273,6 +294,8 @@ def last_passing_base(workflow, head, fetch, git):
             raise github_api.ApiError("the answer holds no run list")
     except Exception as error:  # noqa: BLE001 Any doubt about the base means a full run.
         return None, "Full run: the last passing run could not be read (%s)" % error
+    if "merge_group" in workflow.base_events and _is_sha(head):
+        runs = runs + _merge_group_runs(workflow, head, fetch)
     counted = sorted((run for run in runs if _counts(run, workflow)), key=_created, reverse=True)
     # A failed push run needs nothing here: the change that broke it is still in the diff.
     failed = [run for run in counted if _failed_full(run)]
@@ -335,6 +358,9 @@ def decide(event_name, event, ref_type, rules_text, head, git, fetch, workflow, 
         since = " since the last passing run (%s)" % base[:7]
     elif event_name == "pull_request":
         base, three_dot = pull_request_base(event), True
+    elif event_name == "merge_group":
+        # The queue builds the group's head on its base, so two dots give exactly the queued changes.
+        base = merge_group_base(event)
     else:
         base = None
     files = changed_files(base, head, three_dot, git) if base else None
@@ -403,7 +429,7 @@ def workflow_from_env(env):
     if repo and ref.startswith(repo + "/"):
         path = ref[len(repo) + 1:].split("@", 1)[0]
     # An empty input keeps every event that can be a base. Names are checked where the base is chosen.
-    base_events = tuple(dict.fromkeys(env.get("CI_SCOPE_BASE_EVENTS", "").split())) or BASE_EVENTS
+    base_events = tuple(dict.fromkeys(env.get("CI_SCOPE_BASE_EVENTS", "").split())) or DEFAULT_BASE_EVENTS
     return Workflow(repo, path, env.get("GITHUB_REF_NAME", ""), env.get("GITHUB_RUN_ID", ""), base_events)
 
 

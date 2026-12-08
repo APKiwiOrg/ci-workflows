@@ -776,17 +776,23 @@ selected until a run passes. A `schedule` or `workflow_dispatch` run is full by 
 no change in the diff explains it. When such a run failed or timed out after the base run started, the push is
 a full run until a run passes. The reason names the base, for example
 `3 files changed since the last passing run (1a2b3c4). Segments: unit`. A pull request compares three-dot
-with its base, so only the pull request's own changes count.
+with its base, so only the pull request's own changes count. A merge group compares two-dot with its base,
+because the queue builds the group's head on that base, so only the queued changes count.
+
+A merge queue puts on the branch the very commit its merge group run tested. When `base-events` names
+`merge_group`, a push also reads the workflow's completed merge group runs on its own commit, and a passing one
+is its base, so the push that lands a tested group has nothing left to test. A failed lookup only loses that
+base, and a failed `schedule` or `workflow_dispatch` run still makes the push full.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `rules` | `.github/ci-scope.txt` | Path to the rules file, relative to the workspace. |
 | `token` | `${{ github.token }}` | Token that can read the workflow's runs. |
-| `base-events` | empty | Events whose passing run may be the base of a push, a space separated subset of `push`, `schedule` and `workflow_dispatch`. Empty means all three. |
+| `base-events` | empty | Events whose passing run may be the base of a push, a space separated subset of `push`, `schedule`, `workflow_dispatch` and `merge_group`. Empty means `push`, `schedule` and `workflow_dispatch`. Add `merge_group` when the branch lands through a merge queue, since the lookup costs one API call per push. |
 
 Leave `workflow_dispatch` out of `base-events` when a manual run takes inputs that narrow what it tests. A
 passing narrowed run did not test what a push tests, so as a base it would hide every change before it. A
-failed run of an event left out still makes the next push a full run. A name outside the three makes every
+failed run of an event left out still makes the next push a full run. A name outside the four makes every
 push a full run, with the name in the reason.
 
 | Output | Meaning |
@@ -826,7 +832,7 @@ fetch), when a schedule or dispatch run failed after the base run started, when 
 itself changed, when a changed file matches `full`, and when a changed file matches no line at all. That last
 rule means a new folder is never silently untested. The rules file and workflow file rules mean new rules,
 pins or gates never decide how much of their own change is tested, whatever segment a glob puts them in. A file that matches only `ignore`
-needs no test. Only `push` and `pull_request` events compare, and every other event is a full run.
+needs no test. Only `push`, `pull_request` and `merge_group` events compare, and every other event is a full run.
 
 ```yaml
 - uses: actions/checkout@<full commit sha>
@@ -1073,3 +1079,6 @@ The wiring that matters:
 - A pull request's newer push cancels its older run, since the newer run covers the whole pull request.
   Every other run has a group of its own commit, so each push to `main` keeps its own verdict and marker,
   and no newer push cancels a run on `main` that is waiting to start.
+- A repository whose default branch lands through a merge queue adds `merge_group:` to `on:` and gives `Scope`
+  `base-events: push schedule workflow_dispatch merge_group`. A merge group run then selects like a pull request
+  and keeps a group of its own commit, and the push that lands it finds that run and tests nothing again.
