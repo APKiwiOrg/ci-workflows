@@ -100,7 +100,8 @@ def make_fetch(token, base_url=None, open_url=urllib.request.urlopen, clock=time
             limit = rate_limit(status, error.headers or {}, lambda: _error_body(error), clock())
             error.close()
             if limit is not None:
-                raise ApiError("HTTP %d rate limit for %s" % (status, path), retryable=True, rate_limit=limit)
+                until = "" if limit.wait is None else " until %s" % format_time(limit.at + limit.wait)
+                raise ApiError("HTTP %d rate limit for %s%s" % (status, path, until), retryable=True, rate_limit=limit)
             raise ApiError("HTTP %d for %s" % (status, path), retryable=500 <= status < 600)
         except (OSError, http.client.HTTPException) as error:
             cause = error.reason if isinstance(error, urllib.error.URLError) else error
@@ -125,6 +126,12 @@ def fetch_from_env(env=None):
     # type: (Optional[Dict[str, str]]) -> Fetch
     env = os.environ if env is None else env
     return make_fetch(env.get(TOKEN_ENV, ""), env.get("GITHUB_API_URL") or DEFAULT_API_URL)
+
+
+def format_time(epoch):
+    # type: (float) -> str
+    """Epoch seconds as an API time such as 2026-01-19T10:00:00Z."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
 def parse_time(text):

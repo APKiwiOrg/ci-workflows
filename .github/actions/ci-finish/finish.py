@@ -426,11 +426,13 @@ class AuditFetch:
                     time.sleep(min(JOBS_RETRY_SECONDS, self._remaining()))
                     continue
                 wait = self._rate_limit_wait(error.rate_limit)
-                lifts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(error.rate_limit.at + wait))
+                reason = str(error)
+                if error.rate_limit.wait is None:
+                    reason += ", retry at %s" % github_api.format_time(error.rate_limit.at + wait)
                 if last:
-                    raise github_api.ApiError("%s, lifting at %s" % (error, lifts))
+                    raise github_api.ApiError(reason)
                 if wait > self.wait_left:
-                    raise github_api.ApiError("%s, lifting at %s, later than this job can wait" % (error, lifts))
+                    raise github_api.ApiError(reason + ", later than this job can wait")
                 time.sleep(wait)
                 self.wait_left -= wait
                 self.deadline += wait

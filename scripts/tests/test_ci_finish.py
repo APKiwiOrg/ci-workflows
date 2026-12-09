@@ -818,23 +818,19 @@ class FinishTests(unittest.TestCase):
                 self.assertGreaterEqual(sum(clock.slept), wait)
 
     # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/31
-    @mock.patch("time.sleep")
-    def test_rate_limit_headers_are_read_before_a_stalled_body(self, _sleep):
-        release = threading.Event()
+    def test_rate_limit_headers_are_read_before_a_stalled_body(self):
+        clock = HeldClock()
 
         class StalledBody(io.BytesIO):
             def read(self, *size):
-                release.wait(5)
+                clock.now += 100
                 return b""
 
         transport = JobsTransport(http_error(403, StalledBody(), retry_after="1"),
-                                  response({"total_count": len(FULL_JOBS), "jobs": FULL_JOBS}))
-        try:
-            with mock.patch.object(finish, "AUDIT_BUDGET_SECONDS", 0.25):
-                outcome = finish.finish(self.full(), transport.fetch, good_tree, NOW)
-            self.assertEqual((outcome.passed, outcome.artifact), (True, "ci-passed-full-" + TREE))
-        finally:
-            release.set()
+                                  response({"total_count": len(FULL_JOBS), "jobs": FULL_JOBS}), clock=clock.time)
+        with clock.held():
+            outcome = finish.finish(self.full(), transport.fetch, good_tree, NOW)
+        self.assertEqual((outcome.passed, outcome.artifact), (True, "ci-passed-full-" + TREE))
 
     # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/31
     def test_rate_limit_the_job_cannot_wait_out_fails_at_once_with_the_lift_time(self):

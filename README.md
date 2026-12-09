@@ -958,9 +958,10 @@ A transient error waits one second. A rate limit is an HTTP 429, a 403 that carr
 the later of `retry-after` and `x-ratelimit-reset`, else one minute, doubled for each further limit that
 names no time. Other HTTP errors and invalid bodies are refused on the first attempt. All jobs requests,
 response bodies and the optional artifact footer share a 45-second wall-clock budget. Rate limit waits add
-to it, up to 150 seconds in all, so the audit still leaves time to write the summary and outputs in a
-five-minute job. A limit that lifts later than that fails the audit at once, and the reason names the time
-it lifts. An incomplete audit logs its cause under `jobs-audit-incomplete` and asks for a re-run. A full
+to it, up to 150 seconds in all. At most the audit takes 195 seconds, which leaves the finishing job's
+checkout, summary and upload the rest of a five-minute job. A limit that lifts later than the allowance
+fails the audit at once, and the reason names the time to retry. An incomplete audit logs its cause under
+`jobs-audit-incomplete` and asks for a re-run. A full
 re-run also reads the first attempt's jobs under the same page limit and time budget. The latest list must
 include every name from the first attempt with at least the same number of occurrences, apart from jobs that
 never started. Such a job has no runner and no steps, and ends skipped or cancelled with its run. GitHub
