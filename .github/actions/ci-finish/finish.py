@@ -46,6 +46,8 @@ MARKER_PREFIX = "ci-passed-full-"
 FAILED_MARKER_PREFIX = "ci-failed-full-"
 # Known API conclusions that constitute a failure even on a partial run.
 FAILING_CONCLUSIONS = ("failure", "timed_out", "cancelled", "action_required", "stale", "startup_failure")
+# How GitHub ends a job that never started: skipped, or cancelled with its run.
+UNSTARTED_CONCLUSIONS = ("skipped", "cancelled")
 NOT_AN_OBJECT = "needs input is not a JSON object"
 BAD_FULL = "full input is not true or false"
 NOT_AFFECTED = "Not affected by this change"
@@ -58,6 +60,7 @@ AUDIT_BUDGET_SECONDS = 45
 RATE_LIMIT_WAIT_SECONDS = 120
 
 _JOB_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+_EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
 _STAGE = re.compile(r"(?:Scope|Build|Build and test|Test|Package|CI passed|(?:Test|Package|Deploy): \S.*)")
 _TREE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
@@ -448,17 +451,50 @@ def fetch_jobs(repo, run_id, fetch, attempt=None):
     return jobs, "jobs API page limit reached after %d of %d jobs" % (len(jobs), total)
 
 
+def ran_as(name):
+    # type: (str) -> re.Pattern
+    """Matches the names an unstarted job can run as: expressions evaluated, then matrix values or called jobs."""
+    literal = ".*".join(re.escape(part) for part in _EXPRESSION.split(name))
+    return re.compile(literal + r"(?: \(.*\))?(?: / .+)?", re.DOTALL)
+
+
+def unmatched(names, rows):
+    # type: (Sequence[str], Sequence[str]) -> List[str]
+    """The names left without a row of their own when each name takes one row it can run as."""
+    patterns = [ran_as(name) for name in names]
+    candidates = [[i for i, row in enumerate(rows) if pattern.fullmatch(row)] for pattern in patterns]
+    owner = {}  # type: dict
+
+    def place(index, seen):
+        # Kuhn's augmenting path, so the first name to claim a row cannot crowd out a later one.
+        for row in candidates[index]:
+            if row not in seen:
+                seen.add(row)
+                if row not in owner or place(owner[row], seen):
+                    owner[row] = index
+                    return True
+        return False
+
+    return [name for index, name in enumerate(names) if not place(index, set())]
+
+
 def first_attempt_problem(repo, run_id, fetch, jobs):
-    """GitHub can give carried-forward jobs new IDs. Compare names and their multiplicities."""
+    """Every first-attempt job must still be listed, under its name or, if it never started, a name it ran as."""
     first_jobs, error = fetch_jobs(repo, run_id, fetch, attempt=1)
     if error:
         return "cannot read the first attempt's jobs: %s" % error
     first_names = job_names(first_jobs)
     if sum(first_names.values()) != len(first_jobs):
         return "the first attempt's jobs include a row without a usable name"
-    missing = first_names - job_names(jobs)
-    if missing:
-        return "the current jobs API list omits jobs from the first attempt: %s" % ", ".join(sorted(missing))
+    # GitHub gives carried-forward jobs new IDs, so names count. It names a job that never started before
+    # expanding its matrix or calling its workflow, so a rerun lists that job only under the names it ran as.
+    latest_names = job_names(jobs)
+    missing = first_names - latest_names
+    unstarted = job_names(job for job in first_jobs if job.get("conclusion") in UNSTARTED_CONCLUSIONS)
+    unclaimed = list((latest_names - first_names).elements())
+    lost = (missing - unstarted) + Counter(unmatched(list((missing & unstarted).elements()), unclaimed))
+    if lost:
+        return "the current jobs API list omits jobs from the first attempt: %s" % ", ".join(sorted(lost))
     return None
 
 

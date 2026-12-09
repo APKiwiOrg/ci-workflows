@@ -903,6 +903,52 @@ class FinishTests(unittest.TestCase):
                     self.assertTrue(any("jobs-audit-incomplete" in problem and name in problem
                                         for problem in outcome.problems))
 
+    def rerun(self, first_attempt, latest):
+        """Finish attempt 2 of a full run. Every first-attempt row gets a new ID, as GitHub gives them."""
+        fetch = FakeFetch([job("Scope"), own_job()] + latest, ARTIFACTS)
+        rows = [job("Scope"), job("CI passed", "failure")] + first_attempt
+        rows = [dict(row, id=500 + i) for i, row in enumerate(rows)]
+        fetch.answers[FIRST_ATTEMPT_JOBS_PATH] = {"total_count": len(rows), "jobs": rows}
+        return finish.finish(dict(self.full(), GITHUB_RUN_ATTEMPT="2"), fetch, good_tree, NOW)
+
+    # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/28
+    def test_full_rerun_accepts_a_job_that_never_started_under_the_names_it_ran_as(self):
+        # Names from a real run: a matrix name template, a matrix job named without an expression, and a
+        # reusable workflow call. GitHub ends a job that never started as skipped, or cancelled with the run.
+        run_names = {
+            "Test: smoke-${{ matrix.rid }}": ["Test: smoke-linux-x64", "Test: smoke-linux-arm64"],
+            "Test: plain": ["Test: plain (1)", "Test: plain (2)"],
+            "Test: called": ["Test: called / Inner check"],
+        }
+        for name, names in run_names.items():
+            for conclusion in ("skipped", "cancelled"):
+                with self.subTest(name=name, conclusion=conclusion):
+                    outcome = self.rerun([job(name, conclusion)], [job(ran) for ran in names])
+                    self.assertEqual((outcome.passed, outcome.problems, outcome.upload), (True, [], True))
+
+    # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/28
+    def test_full_rerun_matches_each_job_that_never_started_to_a_row_of_its_own(self):
+        smoke = "Test: smoke-${{ matrix.rid }}"
+        suite = "Test: ${{ matrix.suite }}"
+        cases = (
+            ("the only match keeps its own name", [job("Test: smoke-unsupported"), job(smoke, "skipped")],
+             ["Test: smoke-unsupported"], False),
+            ("control, an expanded row of its own", [job("Test: smoke-unsupported"), job(smoke, "skipped")],
+             ["Test: smoke-unsupported", "Test: smoke-linux-x64"], True),
+            ("two jobs and one row", [job(suite, "skipped"), job(smoke, "skipped")],
+             ["Test: smoke-linux-x64"], False),
+            ("control, a row for each", [job(suite, "skipped"), job(smoke, "skipped")],
+             ["Test: smoke-linux-x64", "Test: unit"], True),
+            ("a job that started keeps its name", [job("Test: plain")], ["Test: plain (1)"], False),
+            ("control, the same job unstarted", [job("Test: plain", "skipped")], ["Test: plain (1)"], True),
+        )
+        for label, first_attempt, latest, passes in cases:
+            with self.subTest(label):
+                outcome = self.rerun(first_attempt, [job(name) for name in latest])
+                self.assertEqual((outcome.passed, outcome.upload), (passes, passes))
+                if not passes:
+                    self.assertTrue(any("jobs-audit-incomplete" in problem for problem in outcome.problems))
+
     def test_full_rerun_refuses_an_unapproved_skip_that_was_carried_forward(self):
         name = "checks / Optional report"
         jobs = FULL_JOBS + [job(name, "skipped")]
