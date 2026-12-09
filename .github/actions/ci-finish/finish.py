@@ -484,26 +484,19 @@ def never_started(job):
 
 def uncovered(names, rows):
     # type: (Counter, Sequence[str]) -> Counter
-    """The unstarted names left with fewer rows than jobs, each row going to the one name it matches most literally."""
-    groups = {}  # type: dict
-    for name, count in names.items():
-        pattern = ran_as(name)
-        group = groups.setdefault(pattern.pattern, (pattern, len("".join(_EXPRESSION.split(name))), Counter()))
-        group[2][name] += count
-    owned = Counter()  # type: Counter
+    """The unstarted names that own no row, each row going to the one name it matches with the most literal text."""
+    patterns = {name: ran_as(name) for name in names}
+    literal = {name: len("".join(_EXPRESSION.split(name))) for name in names}
+    owned = set()
     for row in rows:
-        matches = [(literal, key) for key, (pattern, literal, _) in groups.items() if pattern.fullmatch(row)]
+        matches = [name for name, pattern in patterns.items() if pattern.fullmatch(row)]
         if matches:
-            # A row two names match equally could be either job's, so it counts for neither.
-            top = max(literal for literal, _ in matches)
-            owners = [key for literal, key in matches if literal == top]
-            if len(owners) == 1:
-                owned[owners[0]] += 1
-    lost = Counter()  # type: Counter
-    for key, (_, _, group_names) in groups.items():
-        if owned[key] < sum(group_names.values()):
-            lost.update(group_names)
-    return lost
+            top = max(literal[name] for name in matches)
+            owners = [name for name in matches if literal[name] == top]
+            # A row two jobs could own counts for neither, and jobs that share a name share every row.
+            if len(owners) == 1 and names[owners[0]] == 1:
+                owned.add(owners[0])
+    return Counter({name: count for name, count in names.items() if name not in owned})
 
 
 def first_attempt_problem(repo, run_id, fetch, jobs):

@@ -968,8 +968,9 @@ names it before it expands the job's matrix or calls its workflow, so a re-run t
 under the names it ran as: `Test: smoke-${{ matrix.rid }}` as `Test: smoke-linux-x64`, a matrix job
 `Test: plain` as `Test: plain (1)`, and a workflow call `Docs` as `Docs / Build`. Each such job needs a row
 under one of those names that passed and that no first-attempt job claims by its exact name. A row belongs
-to the job whose name it matches with the most literal text, and a row that two jobs match equally counts
-for neither. Either list being incomplete fails the audit.
+to the job whose name it matches with the most literal text. A row that two jobs match equally counts for
+neither, and jobs that share one name own no row, since their rows cannot tell them apart. Either list
+being incomplete fails the audit.
 Unreadable data is ignored on partial runs. The summary can fall back to `needs` without losing audit failures. The APIs otherwise supply the
 summary's names, times and its `Full suite last passed` footer, which counts only markers from runs of this
 repository's own code. Summary cells escape text from git or the API.
