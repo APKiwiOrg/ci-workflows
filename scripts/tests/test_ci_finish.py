@@ -475,11 +475,12 @@ def response(payload):
 
 
 def http_error(status, body=b"", **headers):
-    """An HTTP error answer. Header names take underscores for hyphens, such as retry_after."""
+    """An HTTP error answer with a body of bytes or a file. Header names take underscores for hyphens."""
     message = email.message.Message()
     for name, value in headers.items():
         message[name.replace("_", "-")] = value
-    return urllib.error.HTTPError("https://api.example.test/jobs", status, "error", message, io.BytesIO(body))
+    file = body if hasattr(body, "read") else io.BytesIO(body)
+    return urllib.error.HTTPError("https://api.example.test/jobs", status, "error", message, file)
 
 
 SECONDARY_LIMIT = json.dumps({
@@ -487,13 +488,34 @@ SECONDARY_LIMIT = json.dumps({
     "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}).encode()
 
 
-class JobsTransport:
-    """Serve the supplied jobs responses through the real GitHub HTTP adapter, with the clock held at NOW."""
+class HeldClock:
+    """Wall and monotonic time held at NOW, moved only by the sleeps of the code under test."""
 
-    def __init__(self, *replies):
+    def __init__(self):
+        self.now = float(EPOCH)
+        self.slept = []
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+    @contextlib.contextmanager
+    def held(self):
+        with mock.patch("time.sleep", self.sleep), mock.patch("time.monotonic", self.time):
+            yield self
+
+
+class JobsTransport:
+    """Serve the supplied jobs responses through the real GitHub HTTP adapter, by default with the clock at NOW."""
+
+    def __init__(self, *replies, clock=None):
         self.jobs_requests = []
         self.replies = iter(replies)
-        self.fetch = github_api.make_fetch("", "https://api.example.test", self.open_url, clock=lambda: EPOCH)
+        self.fetch = github_api.make_fetch("", "https://api.example.test", self.open_url,
+                                           clock=clock or (lambda: EPOCH))
 
     def open_url(self, request, timeout):
         if request.selector == ARTIFACTS_PATH:
@@ -763,9 +785,8 @@ class FinishTests(unittest.TestCase):
         self.assertIn("HTTP 404", outcome.problems[0])
 
     # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/31
-    @mock.patch("time.sleep")
-    def test_transient_jobs_request_can_recover_to_a_full_pass(self, sleep):
-        # A rate limit waits as GitHub asks. Without a stated wait, a secondary limit waits at least a minute.
+    def test_transient_jobs_request_can_recover_to_a_full_pass(self):
+        # A rate limit waits as GitHub asks, the later of retry-after and the reset, else at least a minute.
         cases = (
             ("503", http_error(503), 0),
             ("connection reset", urllib.error.URLError(ConnectionResetError()), 0),
@@ -773,39 +794,63 @@ class FinishTests(unittest.TestCase):
             ("403 with retry-after", http_error(403, retry_after="30"), 30),
             ("403 with the limit used until its reset",
              http_error(403, x_ratelimit_remaining="0", x_ratelimit_reset=str(EPOCH + 40)), 40),
+            ("429 with retry-after before the reset",
+             http_error(429, retry_after="15", x_ratelimit_remaining="0", x_ratelimit_reset=str(EPOCH + 90)), 90),
             ("403 with the secondary limit message", http_error(403, SECONDARY_LIMIT), 60),
             ("429 without a stated wait", http_error(429), 60),
         )
         for label, first_error, wait in cases:
             with self.subTest(label):
-                sleep.reset_mock()
-                transport = JobsTransport(first_error, response({"total_count": len(FULL_JOBS), "jobs": FULL_JOBS}))
-                outcome = finish.finish(self.full(), transport.fetch, good_tree, NOW)
+                clock = HeldClock()
+                transport = JobsTransport(first_error, response({"total_count": len(FULL_JOBS), "jobs": FULL_JOBS}),
+                                          clock=clock.time)
+                with clock.held():
+                    outcome = finish.finish(self.full(), transport.fetch, good_tree, NOW)
                 self.assertEqual((outcome.passed, outcome.artifact), (True, "ci-passed-full-" + TREE))
                 self.assertEqual(len(transport.jobs_requests), 2)
-                self.assertGreaterEqual(sum(call.args[0] for call in sleep.call_args_list), wait)
+                self.assertGreaterEqual(sum(clock.slept), wait)
 
     # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/31
     @mock.patch("time.sleep")
-    def test_rate_limit_the_job_cannot_wait_out_fails_at_once_with_the_retry_time(self, sleep):
+    def test_rate_limit_headers_are_read_before_a_stalled_body(self, _sleep):
+        release = threading.Event()
+
+        class StalledBody(io.BytesIO):
+            def read(self, *size):
+                release.wait(5)
+                return b""
+
+        transport = JobsTransport(http_error(403, StalledBody(), retry_after="1"),
+                                  response({"total_count": len(FULL_JOBS), "jobs": FULL_JOBS}))
+        try:
+            with mock.patch.object(finish, "AUDIT_BUDGET_SECONDS", 0.25):
+                outcome = finish.finish(self.full(), transport.fetch, good_tree, NOW)
+            self.assertEqual((outcome.passed, outcome.artifact), (True, "ci-passed-full-" + TREE))
+        finally:
+            release.set()
+
+    # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/31
+    def test_rate_limit_the_job_cannot_wait_out_fails_at_once_with_the_lift_time(self):
         cases = (
             ("one wait past the allowance",
              [http_error(403, x_ratelimit_remaining="0", x_ratelimit_reset=str(EPOCH + 3600))],
              "2026-01-20T13:00:01Z"),
             ("waits that add up past the allowance",
-             [http_error(403, retry_after="100"), http_error(403, retry_after="100")], "2026-01-20T12:01:40Z"),
+             [http_error(403, retry_after="40"), http_error(403, retry_after="120")], "2026-01-20T12:02:40Z"),
+            ("a further unstated limit waiting twice as long", [http_error(429), http_error(429)],
+             "2026-01-20T12:03:00Z"),
         )
-        for label, errors, retry_time in cases:
+        for label, errors, lifts in cases:
             with self.subTest(label):
-                sleep.reset_mock()
-                transport = JobsTransport(*errors)
-                outcome = finish.finish(self.full(), transport.fetch, good_tree, NOW)
+                clock = HeldClock()
+                transport = JobsTransport(*errors, clock=clock.time)
+                with clock.held():
+                    outcome = finish.finish(self.full(), transport.fetch, good_tree, NOW)
                 self.assertEqual((outcome.passed, outcome.upload), (False, False))
                 self.assertIn("jobs-audit-incomplete", outcome.problems[0])
-                self.assertIn(retry_time, outcome.problems[0])
+                self.assertIn(lifts, outcome.problems[0])
                 self.assertEqual(len(transport.jobs_requests), len(errors))
-                self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list),
-                                     finish.RATE_LIMIT_WAIT_SECONDS)
+                self.assertLessEqual(sum(clock.slept), finish.RATE_LIMIT_WAIT_SECONDS)
 
     @mock.patch("time.sleep")
     def test_permanent_jobs_response_is_refused_without_retry(self, _sleep):

@@ -13,14 +13,11 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, NamedTuple, Optional
 
 DEFAULT_API_URL = "https://api.github.com"
 TIMEOUT_SECONDS = 20
 TOKEN_ENV = "CI_API_TOKEN"
-# GitHub's minimum wait for a rate limit that names no time.
-# https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
-UNSTATED_RATE_LIMIT_WAIT_SECONDS = 60
 ERROR_BODY_BYTES = 65536
 
 _TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?Z")
@@ -32,15 +29,20 @@ _SECONDARY_LIMIT = re.compile(r"secondary rate limit", re.IGNORECASE)
 Fetch = Callable[[str], Dict[str, Any]]
 
 
+class RateLimit(NamedTuple):
+    """A rate-limited answer: the seconds GitHub asked the client to wait, if it named a time, and when it came."""
+    wait: Optional[float]
+    at: float
+
+
 class ApiError(Exception):
     """Any failure to read one API answer: HTTP status, network, timeout or a body that is not an object.
     The message never holds the token."""
 
-    def __init__(self, message, *, retryable=False, wait=None):
+    def __init__(self, message, *, retryable=False, rate_limit=None):
         super().__init__(message)
         self.retryable = retryable
-        # Seconds a rate limit asks the client to wait before it tries again, None for any other failure.
-        self.wait = wait
+        self.rate_limit = rate_limit  # type: Optional[RateLimit]
 
 
 def _whole(text):
@@ -48,20 +50,24 @@ def _whole(text):
     return int(text) if isinstance(text, str) and _WHOLE.fullmatch(text.strip()) else None
 
 
-def rate_limit_wait(status, headers, body, now):
-    # type: (int, Any, bytes, float) -> Optional[float]
-    """Seconds a rate-limited answer asks the client to wait, or None when the answer is not a rate limit."""
+def rate_limit(status, headers, body, at):
+    # type: (int, Any, Callable[[], bytes], float) -> Optional[RateLimit]
+    """The rate limit a 403 or 429 answer reports, or None. The body is read only when the headers do not tell."""
     if status not in (403, 429):
         return None
+    waits = []
     retry_after = _whole(headers.get("retry-after"))
     if retry_after is not None:
-        return float(retry_after)
-    if str(headers.get("x-ratelimit-remaining") or "").strip() == "0":
-        reset = _whole(headers.get("x-ratelimit-reset"))
+        waits.append(float(retry_after))
+    used_up = str(headers.get("x-ratelimit-remaining") or "").strip() == "0"
+    reset = _whole(headers.get("x-ratelimit-reset"))
+    if used_up and reset is not None:
         # GitHub asks for the retry after the reset second, not at it.
-        return float(UNSTATED_RATE_LIMIT_WAIT_SECONDS) if reset is None else max(0.0, reset - now) + 1
-    if status == 429 or _SECONDARY_LIMIT.search(body.decode("utf-8", "replace")):
-        return float(UNSTATED_RATE_LIMIT_WAIT_SECONDS)
+        waits.append(max(0.0, reset - at) + 1)
+    if waits:
+        return RateLimit(max(waits), at)
+    if used_up or status == 429 or _SECONDARY_LIMIT.search(body().decode("utf-8", "replace")):
+        return RateLimit(None, at)
     return None
 
 
@@ -91,12 +97,10 @@ def make_fetch(token, base_url=None, open_url=urllib.request.urlopen, clock=time
                 body = response.read()
         except urllib.error.HTTPError as error:
             status = error.code
-            now = clock()
-            wait = rate_limit_wait(status, error.headers or {}, _error_body(error) if status == 403 else b"", now)
+            limit = rate_limit(status, error.headers or {}, lambda: _error_body(error), clock())
             error.close()
-            if wait is not None:
-                until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + wait))
-                raise ApiError("HTTP %d rate limit for %s until %s" % (status, path, until), retryable=True, wait=wait)
+            if limit is not None:
+                raise ApiError("HTTP %d rate limit for %s" % (status, path), retryable=True, rate_limit=limit)
             raise ApiError("HTTP %d for %s" % (status, path), retryable=500 <= status < 600)
         except (OSError, http.client.HTTPException) as error:
             cause = error.reason if isinstance(error, urllib.error.URLError) else error

@@ -57,7 +57,10 @@ JOBS_ATTEMPTS = 3
 JOBS_RETRY_SECONDS = 1
 AUDIT_BUDGET_SECONDS = 45
 # Rate limit waits add to the budget, at most this much in all, so the five-minute finishing job ends on time.
-RATE_LIMIT_WAIT_SECONDS = 120
+RATE_LIMIT_WAIT_SECONDS = 150
+# GitHub's wait for a rate limit that names no time, doubled for each further one.
+# https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
+UNSTATED_RATE_LIMIT_SECONDS = 60
 
 _JOB_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
@@ -369,6 +372,7 @@ class AuditFetch:
         self.attempts = attempts
         self.deadline = time.monotonic() + AUDIT_BUDGET_SECONDS
         self.wait_left = float(RATE_LIMIT_WAIT_SECONDS)
+        self.unstated_limits = 0
 
     def _timeout(self):
         return github_api.ApiError("API audit exceeded its %g-second budget" % AUDIT_BUDGET_SECONDS)
@@ -400,22 +404,35 @@ class AuditFetch:
             raise error
         return answer
 
+    def _rate_limit_wait(self, limit):
+        # type: (github_api.RateLimit) -> float
+        if limit.wait is not None:
+            return limit.wait
+        self.unstated_limits += 1
+        return UNSTATED_RATE_LIMIT_SECONDS * 2.0 ** (self.unstated_limits - 1)
+
     def jobs(self, path):
         for attempt in range(self.attempts):
+            last = attempt == self.attempts - 1
             try:
                 return self.request(path)
             except github_api.ApiError as error:
-                if not error.retryable or attempt == self.attempts - 1:
+                if not error.retryable:
                     raise
-                if error.wait is None:
+                if error.rate_limit is None:
+                    if last:
+                        raise
                     time.sleep(min(JOBS_RETRY_SECONDS, self._remaining()))
-                elif error.wait > self.wait_left:
-                    raise github_api.ApiError("%s, past the %d seconds this job can wait for a rate limit"
-                                              % (error, RATE_LIMIT_WAIT_SECONDS))
-                else:
-                    time.sleep(error.wait)
-                    self.wait_left -= error.wait
-                    self.deadline += error.wait
+                    continue
+                wait = self._rate_limit_wait(error.rate_limit)
+                lifts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(error.rate_limit.at + wait))
+                if last:
+                    raise github_api.ApiError("%s, lifting at %s" % (error, lifts))
+                if wait > self.wait_left:
+                    raise github_api.ApiError("%s, lifting at %s, later than this job can wait" % (error, lifts))
+                time.sleep(wait)
+                self.wait_left -= wait
+                self.deadline += wait
 
 
 def fetch_jobs(repo, run_id, fetch, attempt=None):
