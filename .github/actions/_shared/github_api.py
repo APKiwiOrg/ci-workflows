@@ -10,6 +10,7 @@ import json
 import os
 import re
 import ssl
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, Optional
@@ -17,8 +18,14 @@ from typing import Any, Callable, Dict, Optional
 DEFAULT_API_URL = "https://api.github.com"
 TIMEOUT_SECONDS = 20
 TOKEN_ENV = "CI_API_TOKEN"
+# GitHub's minimum wait for a rate limit that names no time.
+# https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
+UNSTATED_RATE_LIMIT_WAIT_SECONDS = 60
+ERROR_BODY_BYTES = 65536
 
 _TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?Z")
+_WHOLE = re.compile(r"[0-9]{1,12}")
+_SECONDARY_LIMIT = re.compile(r"secondary rate limit", re.IGNORECASE)
 
 # A fetch takes an API path such as /repos/OWNER/NAME/actions/artifacts and returns the decoded JSON
 # object, or raises ApiError.
@@ -29,13 +36,45 @@ class ApiError(Exception):
     """Any failure to read one API answer: HTTP status, network, timeout or a body that is not an object.
     The message never holds the token."""
 
-    def __init__(self, message, *, retryable=False):
+    def __init__(self, message, *, retryable=False, wait=None):
         super().__init__(message)
         self.retryable = retryable
+        # Seconds a rate limit asks the client to wait before it tries again, None for any other failure.
+        self.wait = wait
 
 
-def make_fetch(token, base_url=None, open_url=urllib.request.urlopen):
-    # type: (str, Optional[str], Callable[..., Any]) -> Fetch
+def _whole(text):
+    # type: (Any) -> Optional[int]
+    return int(text) if isinstance(text, str) and _WHOLE.fullmatch(text.strip()) else None
+
+
+def rate_limit_wait(status, headers, body, now):
+    # type: (int, Any, bytes, float) -> Optional[float]
+    """Seconds a rate-limited answer asks the client to wait, or None when the answer is not a rate limit."""
+    if status not in (403, 429):
+        return None
+    retry_after = _whole(headers.get("retry-after"))
+    if retry_after is not None:
+        return float(retry_after)
+    if str(headers.get("x-ratelimit-remaining") or "").strip() == "0":
+        reset = _whole(headers.get("x-ratelimit-reset"))
+        # GitHub asks for the retry after the reset second, not at it.
+        return float(UNSTATED_RATE_LIMIT_WAIT_SECONDS) if reset is None else max(0.0, reset - now) + 1
+    if status == 429 or _SECONDARY_LIMIT.search(body.decode("utf-8", "replace")):
+        return float(UNSTATED_RATE_LIMIT_WAIT_SECONDS)
+    return None
+
+
+def _error_body(error):
+    # type: (urllib.error.HTTPError) -> bytes
+    try:
+        return error.read(ERROR_BODY_BYTES) or b""
+    except Exception:  # noqa: BLE001 Only the secondary rate limit check reads it.
+        return b""
+
+
+def make_fetch(token, base_url=None, open_url=urllib.request.urlopen, clock=time.time):
+    # type: (str, Optional[str], Callable[..., Any], Callable[[], float]) -> Fetch
     base = (base_url or DEFAULT_API_URL).rstrip("/")
 
     def fetch(path):
@@ -52,8 +91,13 @@ def make_fetch(token, base_url=None, open_url=urllib.request.urlopen):
                 body = response.read()
         except urllib.error.HTTPError as error:
             status = error.code
+            now = clock()
+            wait = rate_limit_wait(status, error.headers or {}, _error_body(error) if status == 403 else b"", now)
             error.close()
-            raise ApiError("HTTP %d for %s" % (status, path), retryable=status == 429 or 500 <= status < 600)
+            if wait is not None:
+                until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + wait))
+                raise ApiError("HTTP %d rate limit for %s until %s" % (status, path, until), retryable=True, wait=wait)
+            raise ApiError("HTTP %d for %s" % (status, path), retryable=500 <= status < 600)
         except (OSError, http.client.HTTPException) as error:
             cause = error.reason if isinstance(error, urllib.error.URLError) else error
             retryable = (isinstance(cause, (OSError, http.client.IncompleteRead))

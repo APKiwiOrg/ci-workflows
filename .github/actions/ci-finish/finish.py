@@ -54,6 +54,8 @@ JOB_PAGES = 3
 JOBS_ATTEMPTS = 3
 JOBS_RETRY_SECONDS = 1
 AUDIT_BUDGET_SECONDS = 45
+# Rate limit waits add to the budget, at most this much in all, so the five-minute finishing job ends on time.
+RATE_LIMIT_WAIT_SECONDS = 120
 
 _JOB_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _STAGE = re.compile(r"(?:Scope|Build|Build and test|Test|Package|CI passed|(?:Test|Package|Deploy): \S.*)")
@@ -363,6 +365,7 @@ class AuditFetch:
         self.fetch = fetch
         self.attempts = attempts
         self.deadline = time.monotonic() + AUDIT_BUDGET_SECONDS
+        self.wait_left = float(RATE_LIMIT_WAIT_SECONDS)
 
     def _timeout(self):
         return github_api.ApiError("API audit exceeded its %g-second budget" % AUDIT_BUDGET_SECONDS)
@@ -401,7 +404,15 @@ class AuditFetch:
             except github_api.ApiError as error:
                 if not error.retryable or attempt == self.attempts - 1:
                     raise
-                time.sleep(min(JOBS_RETRY_SECONDS, self._remaining()))
+                if error.wait is None:
+                    time.sleep(min(JOBS_RETRY_SECONDS, self._remaining()))
+                elif error.wait > self.wait_left:
+                    raise github_api.ApiError("%s, past the %d seconds this job can wait for a rate limit"
+                                              % (error, RATE_LIMIT_WAIT_SECONDS))
+                else:
+                    time.sleep(error.wait)
+                    self.wait_left -= error.wait
+                    self.deadline += error.wait
 
 
 def fetch_jobs(repo, run_id, fetch, attempt=None):

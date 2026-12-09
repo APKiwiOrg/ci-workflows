@@ -9,6 +9,7 @@ port.
 """
 import contextlib
 import datetime
+import email.message
 import importlib.util
 import io
 import itertools
@@ -37,6 +38,7 @@ OWN_ID = 901
 JOB_IDS = itertools.count(1000)
 TREE = "c" * 40
 NOW = datetime.datetime(2026, 1, 20, 12, 0, 0, tzinfo=datetime.timezone.utc)
+EPOCH = int(NOW.timestamp())
 JOBS_PATH = "/repos/%s/actions/runs/%s/jobs?per_page=100&page=%d"
 FIRST_ATTEMPT_JOBS_PATH = "/repos/%s/actions/runs/%s/attempts/1/jobs?per_page=100&page=1" % (REPO, RUN_ID)
 ARTIFACTS_PATH = "/repos/%s/actions/artifacts?per_page=100" % REPO
@@ -472,17 +474,26 @@ def response(payload):
     return ApiResponse(payload if isinstance(payload, bytes) else json.dumps(payload).encode())
 
 
-def http_error(status):
-    return urllib.error.HTTPError("https://api.example.test/jobs", status, "error", {}, io.BytesIO())
+def http_error(status, body=b"", **headers):
+    """An HTTP error answer. Header names take underscores for hyphens, such as retry_after."""
+    message = email.message.Message()
+    for name, value in headers.items():
+        message[name.replace("_", "-")] = value
+    return urllib.error.HTTPError("https://api.example.test/jobs", status, "error", message, io.BytesIO(body))
+
+
+SECONDARY_LIMIT = json.dumps({
+    "message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+    "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}).encode()
 
 
 class JobsTransport:
-    """Serve the supplied jobs responses through the real GitHub HTTP adapter."""
+    """Serve the supplied jobs responses through the real GitHub HTTP adapter, with the clock held at NOW."""
 
     def __init__(self, *replies):
         self.jobs_requests = []
         self.replies = iter(replies)
-        self.fetch = github_api.make_fetch("", "https://api.example.test", self.open_url)
+        self.fetch = github_api.make_fetch("", "https://api.example.test", self.open_url, clock=lambda: EPOCH)
 
     def open_url(self, request, timeout):
         if request.selector == ARTIFACTS_PATH:
@@ -751,19 +762,56 @@ class FinishTests(unittest.TestCase):
         self.assertIn("jobs-audit-incomplete", outcome.problems[0])
         self.assertIn("HTTP 404", outcome.problems[0])
 
+    # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/31
     @mock.patch("time.sleep")
-    def test_transient_jobs_request_can_recover_to_a_full_pass(self, _sleep):
-        for first_error in (http_error(429), http_error(503),
-                            urllib.error.URLError(ConnectionResetError()), TimeoutError()):
-            with self.subTest(error=first_error):
+    def test_transient_jobs_request_can_recover_to_a_full_pass(self, sleep):
+        # A rate limit waits as GitHub asks. Without a stated wait, a secondary limit waits at least a minute.
+        cases = (
+            ("503", http_error(503), 0),
+            ("connection reset", urllib.error.URLError(ConnectionResetError()), 0),
+            ("timeout", TimeoutError(), 0),
+            ("403 with retry-after", http_error(403, retry_after="30"), 30),
+            ("403 with the limit used until its reset",
+             http_error(403, x_ratelimit_remaining="0", x_ratelimit_reset=str(EPOCH + 40)), 40),
+            ("403 with the secondary limit message", http_error(403, SECONDARY_LIMIT), 60),
+            ("429 without a stated wait", http_error(429), 60),
+        )
+        for label, first_error, wait in cases:
+            with self.subTest(label):
+                sleep.reset_mock()
                 transport = JobsTransport(first_error, response({"total_count": len(FULL_JOBS), "jobs": FULL_JOBS}))
                 outcome = finish.finish(self.full(), transport.fetch, good_tree, NOW)
                 self.assertEqual((outcome.passed, outcome.artifact), (True, "ci-passed-full-" + TREE))
                 self.assertEqual(len(transport.jobs_requests), 2)
+                self.assertGreaterEqual(sum(call.args[0] for call in sleep.call_args_list), wait)
+
+    # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/31
+    @mock.patch("time.sleep")
+    def test_rate_limit_the_job_cannot_wait_out_fails_at_once_with_the_retry_time(self, sleep):
+        cases = (
+            ("one wait past the allowance",
+             [http_error(403, x_ratelimit_remaining="0", x_ratelimit_reset=str(EPOCH + 3600))],
+             "2026-01-20T13:00:01Z"),
+            ("waits that add up past the allowance",
+             [http_error(403, retry_after="100"), http_error(403, retry_after="100")], "2026-01-20T12:01:40Z"),
+        )
+        for label, errors, retry_time in cases:
+            with self.subTest(label):
+                sleep.reset_mock()
+                transport = JobsTransport(*errors)
+                outcome = finish.finish(self.full(), transport.fetch, good_tree, NOW)
+                self.assertEqual((outcome.passed, outcome.upload), (False, False))
+                self.assertIn("jobs-audit-incomplete", outcome.problems[0])
+                self.assertIn(retry_time, outcome.problems[0])
+                self.assertEqual(len(transport.jobs_requests), len(errors))
+                self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list),
+                                     finish.RATE_LIMIT_WAIT_SECONDS)
 
     @mock.patch("time.sleep")
     def test_permanent_jobs_response_is_refused_without_retry(self, _sleep):
-        for payload, status in ((http_error(401), 401), (http_error(403), 403), (http_error(404), 404),
+        # A permission 403 carries rate limit headers too, with requests to spare.
+        spare = http_error(403, x_ratelimit_remaining="4999", x_ratelimit_reset=str(EPOCH + 30))
+        for payload, status in ((http_error(401), 401), (http_error(403), 403), (spare, 403), (http_error(404), 404),
                                 (response(b"<html>"), 200), (response([]), 200)):
             with self.subTest(status=status):
                 transport = JobsTransport(payload)
