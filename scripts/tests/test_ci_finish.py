@@ -46,9 +46,16 @@ ARTIFACTS_PATH = "/repos/%s/actions/artifacts?per_page=100" % REPO
 
 def job(name, conclusion="success", started="2026-01-20T11:58:00Z", completed="2026-01-20T11:58:52Z",
         steps=(), job_id=None):
+    """A jobs API row. Every job but a skipped one had a runner."""
     return {"id": next(JOB_IDS) if job_id is None else job_id,
             "name": name, "status": "completed" if conclusion else "in_progress", "conclusion": conclusion,
-            "started_at": started, "completed_at": completed if conclusion else None, "steps": list(steps)}
+            "started_at": started, "completed_at": completed if conclusion else None, "steps": list(steps),
+            "runner_id": None if conclusion == "skipped" else 1000056153}
+
+
+def unstarted(name, conclusion="skipped"):
+    """A row for a job that never started, with no runner and no steps, as GitHub lists one."""
+    return dict(job(name, conclusion), runner_id=None, steps=[])
 
 
 def own_job(name="CI passed", conclusion=None, **fields):
@@ -948,48 +955,62 @@ class FinishTests(unittest.TestCase):
                     self.assertTrue(any("jobs-audit-incomplete" in problem and name in problem
                                         for problem in outcome.problems))
 
-    def rerun(self, first_attempt, latest):
+    def rerun(self, first_attempt, latest, **env):
         """Finish attempt 2 of a full run. Every first-attempt row gets a new ID, as GitHub gives them."""
         fetch = FakeFetch([job("Scope"), own_job()] + latest, ARTIFACTS)
         rows = [job("Scope"), job("CI passed", "failure")] + first_attempt
         rows = [dict(row, id=500 + i) for i, row in enumerate(rows)]
         fetch.answers[FIRST_ATTEMPT_JOBS_PATH] = {"total_count": len(rows), "jobs": rows}
-        return finish.finish(dict(self.full(), GITHUB_RUN_ATTEMPT="2"), fetch, good_tree, NOW)
+        return finish.finish(dict(self.full(), GITHUB_RUN_ATTEMPT="2", **env), fetch, good_tree, NOW)
 
     # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/28
     def test_full_rerun_accepts_a_job_that_never_started_under_the_names_it_ran_as(self):
-        # Names from a real run: a matrix name template, a matrix job named without an expression, and a
-        # reusable workflow call. GitHub ends a job that never started as skipped, or cancelled with the run.
+        # The first three as a real run listed a matrix name template, a matrix job named without an
+        # expression and a reusable workflow call. The last template's quoted string holds }}.
         run_names = {
             "Test: smoke-${{ matrix.rid }}": ["Test: smoke-linux-x64", "Test: smoke-linux-arm64"],
             "Test: plain": ["Test: plain (1)", "Test: plain (2)"],
             "Test: called": ["Test: called / Inner check"],
+            "Test: ${{ matrix.label || '}}' }}": ["Test: linux"],
         }
         for name, names in run_names.items():
             for conclusion in ("skipped", "cancelled"):
                 with self.subTest(name=name, conclusion=conclusion):
-                    outcome = self.rerun([job(name, conclusion)], [job(ran) for ran in names])
+                    outcome = self.rerun([unstarted(name, conclusion)], [job(ran) for ran in names])
                     self.assertEqual((outcome.passed, outcome.problems, outcome.upload), (True, [], True))
 
     # Regression: https://github.com/APKiwiOrg/ci-workflows/issues/28
-    def test_full_rerun_matches_each_job_that_never_started_to_a_row_of_its_own(self):
-        smoke = "Test: smoke-${{ matrix.rid }}"
-        suite = "Test: ${{ matrix.suite }}"
+    def test_full_rerun_counts_a_renamed_row_only_for_the_unstarted_job_it_belongs_to(self):
+        smoke, suite = "Test: smoke-${{ matrix.rid }}", "Test: ${{ matrix.suite }}"
+        rid, ends_x, starts_a = "Test: suite-${{ matrix.rid }}", "Test: ${{ matrix.a }}-x", "Test: a-${{ matrix.b }}"
+        started = job("Test: plain", "cancelled", steps=[step("Test", "cancelled")])
         cases = (
-            ("the only match keeps its own name", [job("Test: smoke-unsupported"), job(smoke, "skipped")],
-             ["Test: smoke-unsupported"], False),
-            ("control, an expanded row of its own", [job("Test: smoke-unsupported"), job(smoke, "skipped")],
-             ["Test: smoke-unsupported", "Test: smoke-linux-x64"], True),
-            ("two jobs and one row", [job(suite, "skipped"), job(smoke, "skipped")],
-             ["Test: smoke-linux-x64"], False),
-            ("control, a row for each", [job(suite, "skipped"), job(smoke, "skipped")],
-             ["Test: smoke-linux-x64", "Test: unit"], True),
-            ("a job that started keeps its name", [job("Test: plain")], ["Test: plain (1)"], False),
-            ("control, the same job unstarted", [job("Test: plain", "skipped")], ["Test: plain (1)"], True),
+            ("the only match keeps its own name", [job("Test: smoke-unsupported"), unstarted(smoke)],
+             [job("Test: smoke-unsupported")], False),
+            ("control, an expanded row of its own", [job("Test: smoke-unsupported"), unstarted(smoke)],
+             [job("Test: smoke-unsupported"), job("Test: smoke-linux-x64")], True),
+            ("two jobs and one row", [unstarted(suite), unstarted(smoke)], [job("Test: smoke-linux-x64")], False),
+            ("control, a row for each", [unstarted(suite), unstarted(smoke)],
+             [job("Test: smoke-linux-x64"), job("Test: unit")], True),
+            ("rows only of the more specific job", [unstarted(rid), unstarted("Test: suite-linux")],
+             [job("Test: suite-linux (1)"), job("Test: suite-linux (2)")], False),
+            ("control, a row of its own as well", [unstarted(rid), unstarted("Test: suite-linux")],
+             [job("Test: suite-linux (1)"), job("Test: suite-windows")], True),
+            ("a row two jobs match equally", [unstarted(ends_x), unstarted(starts_a)],
+             [job("Test: a-x"), job("Test: a-y")], False),
+            ("control, rows each job alone matches", [unstarted(ends_x), unstarted(starts_a)],
+             [job("Test: z-x"), job("Test: a-y")], True),
+            ("a job that started keeps its name", [job("Test: plain")], [job("Test: plain (1)")], False),
+            ("a cancelled job that started keeps its name", [started], [job("Test: plain (1)")], False),
+            ("control, the same job unstarted", [unstarted("Test: plain", "cancelled")], [job("Test: plain (1)")],
+             True),
+            ("an allowed skip does not stand in", [unstarted(smoke)], [job("Test: smoke-report", "skipped")], False),
+            ("control, the same row passed", [unstarted(smoke)], [job("Test: smoke-report")], True),
         )
+        allowed = json.dumps(["Test: smoke-report"])
         for label, first_attempt, latest, passes in cases:
             with self.subTest(label):
-                outcome = self.rerun(first_attempt, [job(name) for name in latest])
+                outcome = self.rerun(first_attempt, latest, CI_FINISH_ALLOW_SKIPPED_ALWAYS=allowed)
                 self.assertEqual((outcome.passed, outcome.upload), (passes, passes))
                 if not passes:
                     self.assertTrue(any("jobs-audit-incomplete" in problem for problem in outcome.problems))

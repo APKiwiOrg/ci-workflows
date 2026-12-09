@@ -960,16 +960,16 @@ names no time. Other HTTP errors and invalid bodies are refused on the first att
 response bodies and the optional artifact footer share a 45-second wall-clock budget. Rate limit waits add
 to it, up to 150 seconds in all, so the audit still leaves time to write the summary and outputs in a
 five-minute job. A limit that lifts later than that fails the audit at once, and the reason names the time
-it lifts. An incomplete audit logs its
-cause under `jobs-audit-incomplete` and asks for a re-run. A full re-run also reads the first attempt's
-jobs under the same page limit and time budget. The latest list must include every name from the first
-attempt with at least the same number of occurrences, apart from jobs that never started. GitHub names a
-job that never started, which ends skipped or cancelled, before it expands the job's matrix or calls its
-workflow. So a re-run that runs it lists it only under the names it ran as: `Test: smoke-${{ matrix.rid }}`
-as `Test: smoke-linux-x64`, a matrix job `Test: plain` as `Test: plain (1)`, and a workflow call `Docs` as
-`Docs / Build`. Each such job needs a row of its own under one of those names, a row that no other
-first-attempt job claims, and that row passes the audit like any other. Either list being incomplete fails
-the audit.
+it lifts. An incomplete audit logs its cause under `jobs-audit-incomplete` and asks for a re-run. A full
+re-run also reads the first attempt's jobs under the same page limit and time budget. The latest list must
+include every name from the first attempt with at least the same number of occurrences, apart from jobs that
+never started. Such a job has no runner and no steps, and ends skipped or cancelled with its run. GitHub
+names it before it expands the job's matrix or calls its workflow, so a re-run that runs it lists it only
+under the names it ran as: `Test: smoke-${{ matrix.rid }}` as `Test: smoke-linux-x64`, a matrix job
+`Test: plain` as `Test: plain (1)`, and a workflow call `Docs` as `Docs / Build`. Each such job needs a row
+under one of those names that passed and that no first-attempt job claims by its exact name. A row belongs
+to the job whose name it matches with the most literal text, and a row that two jobs match equally counts
+for neither. Either list being incomplete fails the audit.
 Unreadable data is ignored on partial runs. The summary can fall back to `needs` without losing audit failures. The APIs otherwise supply the
 summary's names, times and its `Full suite last passed` footer, which counts only markers from runs of this
 repository's own code. Summary cells escape text from git or the API.

@@ -46,7 +46,7 @@ MARKER_PREFIX = "ci-passed-full-"
 FAILED_MARKER_PREFIX = "ci-failed-full-"
 # Known API conclusions that constitute a failure even on a partial run.
 FAILING_CONCLUSIONS = ("failure", "timed_out", "cancelled", "action_required", "stale", "startup_failure")
-# How GitHub ends a job that never started: skipped, or cancelled with its run.
+# A job that never started has no runner and no steps, and ends skipped or cancelled with its run.
 UNSTARTED_CONCLUSIONS = ("skipped", "cancelled")
 NOT_AN_OBJECT = "needs input is not a JSON object"
 BAD_FULL = "full input is not true or false"
@@ -63,7 +63,8 @@ RATE_LIMIT_WAIT_SECONDS = 150
 UNSTATED_RATE_LIMIT_SECONDS = 60
 
 _JOB_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
-_EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
+# An expression ends at the first }} outside a quoted string, where '' is a quote, as the runner reads it.
+_EXPRESSION = re.compile(r"\$\{\{(?:[^'}]|'(?:[^']|'')*'|\}(?!\}))*\}\}")
 _STAGE = re.compile(r"(?:Scope|Build|Build and test|Test|Package|CI passed|(?:Test|Package|Deploy): \S.*)")
 _TREE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
@@ -475,24 +476,34 @@ def ran_as(name):
     return re.compile(literal + r"(?: \(.*\))?(?: / .+)?", re.DOTALL)
 
 
-def unmatched(names, rows):
-    # type: (Sequence[str], Sequence[str]) -> List[str]
-    """The names left without a row of their own when each name takes one row it can run as."""
-    patterns = [ran_as(name) for name in names]
-    candidates = [[i for i, row in enumerate(rows) if pattern.fullmatch(row)] for pattern in patterns]
-    owner = {}  # type: dict
+def never_started(job):
+    # type: (dict) -> bool
+    return (job.get("conclusion") in UNSTARTED_CONCLUSIONS and job.get("runner_id") is None
+            and not job.get("steps"))
 
-    def place(index, seen):
-        # Kuhn's augmenting path, so the first name to claim a row cannot crowd out a later one.
-        for row in candidates[index]:
-            if row not in seen:
-                seen.add(row)
-                if row not in owner or place(owner[row], seen):
-                    owner[row] = index
-                    return True
-        return False
 
-    return [name for index, name in enumerate(names) if not place(index, set())]
+def uncovered(names, rows):
+    # type: (Counter, Sequence[str]) -> Counter
+    """The unstarted names left with fewer rows than jobs, each row going to the one name it matches most literally."""
+    groups = {}  # type: dict
+    for name, count in names.items():
+        pattern = ran_as(name)
+        group = groups.setdefault(pattern.pattern, (pattern, len("".join(_EXPRESSION.split(name))), Counter()))
+        group[2][name] += count
+    owned = Counter()  # type: Counter
+    for row in rows:
+        matches = [(literal, key) for key, (pattern, literal, _) in groups.items() if pattern.fullmatch(row)]
+        if matches:
+            # A row two names match equally could be either job's, so it counts for neither.
+            top = max(literal for literal, _ in matches)
+            owners = [key for literal, key in matches if literal == top]
+            if len(owners) == 1:
+                owned[owners[0]] += 1
+    lost = Counter()  # type: Counter
+    for key, (_, _, group_names) in groups.items():
+        if owned[key] < sum(group_names.values()):
+            lost.update(group_names)
+    return lost
 
 
 def first_attempt_problem(repo, run_id, fetch, jobs):
@@ -507,9 +518,10 @@ def first_attempt_problem(repo, run_id, fetch, jobs):
     # expanding its matrix or calling its workflow, so a rerun lists that job only under the names it ran as.
     latest_names = job_names(jobs)
     missing = first_names - latest_names
-    unstarted = job_names(job for job in first_jobs if job.get("conclusion") in UNSTARTED_CONCLUSIONS)
-    unclaimed = list((latest_names - first_names).elements())
-    lost = (missing - unstarted) + Counter(unmatched(list((missing & unstarted).elements()), unclaimed))
+    unstarted = job_names(job for job in first_jobs if never_started(job))
+    # Only a row that ran and passed stands in, and exact names claim passed rows first.
+    passed = job_names(job for job in jobs if isinstance(job, dict) and job.get("conclusion") == "success")
+    lost = (missing - unstarted) + uncovered(missing & unstarted, list((passed - first_names).elements()))
     if lost:
         return "the current jobs API list omits jobs from the first attempt: %s" % ", ".join(sorted(lost))
     return None
