@@ -224,6 +224,8 @@ Call `APKiwiOrg/ci-workflows/.github/workflows/site-ci.yml@<full commit sha>` wi
 Pass `full` (boolean, default true) and `segments` (JSON array string, default `[]`) from the caller's
 scope decision. A full run selects every applicable stage. A partial run selects the stages below.
 An empty partial selection still validates config, checks repository conventions and scans commit history.
+`Test: secrets` calls [ci-secret-scan](#ci-secret-scan) at a commit of this repository, so a change to the
+action needs a second commit to update the pin in `site-ci.yml`.
 
 | Segment | Selected work |
 | --- | --- |

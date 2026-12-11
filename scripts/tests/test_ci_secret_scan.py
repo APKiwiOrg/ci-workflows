@@ -191,4 +191,4 @@ class DownloadTests(unittest.TestCase):
 
     @staticmethod
     def http_error(status):
-        return urllib.error.HTTPError("https://example.test/release.tar.gz", status, "error", {}, None)
+        return urllib.error.HTTPError("https://example.test/release.tar.gz", status, "error", {}, io.BytesIO())

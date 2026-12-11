@@ -19,6 +19,7 @@ const browserStep = "'Test: browser'"
 const importerStep = "'Test: importer'"
 const sqlStep = "'Test: sql'"
 const driftStep = 'Site template drift'
+const sharedSecretScan = /^ {6}- uses: APKiwiOrg\/ci-workflows\/\.github\/actions\/ci-secret-scan@[a-f0-9]{40}(?: # .+)?$/mu
 const folders = []
 
 const step = (jobId, name) => stepBlock(workflowPath, jobId, name)
@@ -35,6 +36,7 @@ describe('every job is hardened', () => {
     assert.ok(uses.length > 0)
     for (const line of uses) {
       if (line.includes('uses: ./')) assert.equal(line.trim(), 'uses: ./.github/workflows/site-config.yml')
+      else if (line.includes('uses: APKiwiOrg/ci-workflows/')) assert.match(line, sharedSecretScan)
       else assert.match(line, /uses: [\w.-]+\/[\w./-]+@[a-f0-9]{40} # v[\d.]+$/u)
     }
   })
@@ -51,8 +53,11 @@ describe('every job is hardened', () => {
     assert.doesNotMatch(job('config'), /^ {4}with:$/mu)
   })
 
-  test('the secrets job keeps the full history for gitleaks', () => {
-    assert.match(job('secrets'), /^ {10}fetch-depth: 0$/mu)
+  test('the secrets job scans full history through the pinned shared action', () => {
+    const source = job('secrets')
+    assert.match(source, /^ {10}fetch-depth: 0$/mu)
+    assert.match(source, sharedSecretScan)
+    assert.doesNotMatch(source, /^ +(?:- )?run:/mu)
   })
 
   test('no run line interpolates an expression', () => {
