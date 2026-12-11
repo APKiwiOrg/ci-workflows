@@ -323,7 +323,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # This pins the action to this repository's commit, so update the pin when the action changes.
-      - uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@b3c9549bcb5e694dfe13df4f850fbd29815c48f3 # ci-workflows ci-secret-scan
+      - uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@c4eedf96d7bf7cebae3460011cf7ed0e2539757f # ci-workflows ci-secret-scan
 
   infra:
     needs: config
