@@ -751,7 +751,7 @@ segment was not selected, and a job that does not test may skip when it is liste
 
 ## Actions
 
-Three composite actions under `.github/actions/`. A caller pins each one to a commit of this repository, the
+Four composite actions under `.github/actions/`. A caller pins each one to a commit of this repository, the
 same way it pins a reusable workflow:
 
 ```yaml
@@ -898,6 +898,46 @@ lookup reads one page of 100 markers, and more markers than that gives `reuse` f
 - name: Test
   if: steps.tested.outputs.reuse != 'true'
   run: make test
+```
+
+### ci-secret-scan
+
+Scans the checkout's full Git history for secrets with gitleaks. Run it in its own `Test: secrets` job
+on full and partial runs. The job needs `contents: read`, a five-minute timeout and a checkout with
+`fetch-depth: 0`. A public repository uses `ubuntu-26.04`. A private repository with a runner class check
+can use `${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}`.
+
+The action supports Linux x64 (`x86_64` or `amd64`) and Linux arm64 (`aarch64` or `arm64`). It downloads
+gitleaks 8.30.1 from GitHub Releases and verifies the archive against the platform's pinned SHA-256 from
+the release checksum file before extracting the executable.
+
+| Asset | SHA-256 |
+| --- | --- |
+| `linux_x64` | `551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb` |
+| `linux_arm64` | `e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080` |
+
+A missing or shallow checkout needs `fetch-depth: 0`. An unsupported OS or architecture needs a Linux x64
+or arm64 runner. The download requires access to GitHub Releases and writable temporary storage outside the
+checkout. A checksum mismatch or a missing, unreadable or non-regular binary means the archive must be
+verified. An unexpected gitleaks exit code points to the scan output for diagnosis.
+
+Gitleaks reads `.gitleaks.toml` and `.gitleaksignore` from the repository root. Rotate real secrets. For a
+proven false positive, add `gitleaks:allow` inline on the affected line or put the exact fingerprint of a
+historical finding in `.gitleaksignore`. Never ignore a path.
+
+```yaml
+test-secrets:
+  name: 'Test: secrets'
+  runs-on: ubuntu-26.04
+  timeout-minutes: 5
+  permissions:
+    contents: read
+  steps:
+    - uses: actions/checkout@<full commit sha>
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@<full commit sha>
 ```
 
 ### ci-finish

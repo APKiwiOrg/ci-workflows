@@ -9,6 +9,7 @@ updates:
       - /
       - /.github/actions/ci-finish
       - /.github/actions/ci-scope
+      - /.github/actions/ci-secret-scan
       - /.github/actions/ci-tested-tree
     schedule:
       interval: weekly

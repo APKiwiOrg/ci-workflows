@@ -1,0 +1,9 @@
+name: ci-secret-scan
+description: Scan the repository's Git history for secrets with gitleaks.
+
+# The calling job checks out with fetch-depth: 0 and needs only contents: read.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/scan.py"

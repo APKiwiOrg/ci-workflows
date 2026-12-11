@@ -22,6 +22,29 @@ jobs:
         run: find .github/actions -type f \( -name action.yml -o -name action.yaml \) -print0 | xargs -0 -n 1 python3 -c "import sys,yaml; yaml.safe_load(open(sys.argv[1]))"
       - name: Python action tests
         run: python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py' -v
+      - name: Scan fixture histories with gitleaks
+        shell: bash
+        run: |
+          fixtures="$(mktemp -d "$RUNNER_TEMP/secret-scan-fixtures.XXXXXX")"
+          trap 'rm -rf "$fixtures"' EXIT
+          for fixture in leak clean; do
+            repo="$fixtures/$fixture"
+            git init -q "$repo"
+            if [ "$fixture" = leak ]; then
+              python3 -c 'import secrets, string; print("ghp_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36)))' > "$repo/fixture.txt"
+            else
+              echo 'benign fixture' > "$repo/fixture.txt"
+            fi
+            git -C "$repo" add fixture.txt
+            git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.test commit -qm Fixture
+          done
+          scanner="$GITHUB_WORKSPACE/.github/actions/ci-secret-scan/scan.py"
+          status=0
+          (cd "$fixtures/leak" && python3 "$scanner") > "$fixtures/leak.log" 2>&1 || status=$?
+          sed 's/^::error::/Fixture result: /' "$fixtures/leak.log"
+          test "$status" -eq 1
+          grep -qF 'gitleaks:allow' "$fixtures/leak.log"
+          (cd "$fixtures/clean" && python3 "$scanner")
 
   optional-report:
     # A real skipped API job in a reusable workflow, with no test work to excuse.

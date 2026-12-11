@@ -3,8 +3,8 @@ name: check
 # This repository's own checks, in the standard stages. Scope reads .github/ci-scope.txt to decide which test
 # segments a change needs. Test: workflows keeps every workflow hosted and SHA-pinned, parses them, runs the
 # stress workflow's shell steps against a stub dotnet and runs the Node workflow tests. Test: actions keeps
-# every action SHA-pinned, parses them and runs the Python action tests. CI passed gives the run one verdict
-# and one summary, and marks the tree as passed or failed after a full run. The final job exercises reuse
+# every action SHA-pinned, parses them and runs the action tests. Test: secrets scans Git history. CI passed
+# gives the run one verdict and summary and marks the tree after a full run. The final job exercises reuse
 # and checks that a full run rejects the nested optional job until it is explicitly allowed. On a full run
 # every test job runs, whatever segments lists.
 on:
@@ -76,9 +76,23 @@ jobs:
     if: needs.scope.outputs.full == 'true' || contains(fromJSON(needs.scope.outputs.segments), 'actions')
     uses: ./.github/workflows/check-actions.yml
 
+  test-secrets:
+    name: 'Test: secrets'
+    needs: scope
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ci-secret-scan
+
   ci-passed:
     name: CI passed
-    needs: [scope, test-workflows, test-actions]
+    needs: [scope, test-workflows, test-actions, test-secrets]
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -99,6 +113,7 @@ jobs:
           needs.scope.outputs.full == 'true'
           && needs.test-workflows.result == 'success'
           && needs.test-actions.result == 'success'
+          && needs.test-secrets.result == 'success'
         env:
           CI_FINISH_NEEDS: ${{ toJSON(needs) }}
           CI_FINISH_FULL: 'true'
