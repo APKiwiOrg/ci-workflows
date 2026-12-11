@@ -1,5 +1,6 @@
 #!/bin/sh
-# pre-commit: keep root agent instructions under budget, ban em/en-dashes in staged .md/.ts/.tsx
+# pre-commit: scan staged secrets with gitleaks (required on macOS), keep root agent instructions
+# under budget, ban em/en-dashes in staged .md/.ts/.tsx
 # additions (scripts/check-dashes.sh), ban prose semicolons in staged .md additions
 # (scripts/check-prose.sh), enforce the version<->changelog coupling, and block re-creating the
 # retired backlog files.
@@ -10,6 +11,9 @@ if command -v gitleaks >/dev/null 2>&1; then
   if ! gitleaks git --pre-commit --staged --redact --no-banner; then
     fail=1
   fi
+elif [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+  echo "pre-commit: gitleaks is required on macOS. Install it with 'brew install gitleaks'." >&2
+  fail=1
 else
   echo "pre-commit: warning: gitleaks is unavailable. CI runs the full scan." >&2
 fi
