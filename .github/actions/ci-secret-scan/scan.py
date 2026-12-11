@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -13,6 +15,8 @@ import urllib.error
 import urllib.request
 
 VERSION = "8.30.1"
+# Gitleaks also exits 1 on its own errors, such as an unreadable config, so findings get a code of their own.
+LEAKS_FOUND = 99
 # From the release's checksums file. Update the version and every checksum together.
 CHECKSUMS = {
     "linux_x64": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
@@ -51,14 +55,23 @@ def download_archive(asset, archive, *, opener=urllib.request.urlopen, sleep=tim
         try:
             with opener(url, timeout=20) as response, archive.open("wb") as target:
                 shutil.copyfileobj(response, target)
-            return
+                expected = response.headers.get("Content-Length")
+                received = target.tell()
+            if not (expected or "").isdigit() or received == int(expected):
+                return
+            reason = f"received {received} of {expected} bytes"
         except urllib.error.HTTPError as error:
             reason = f"HTTP {error.code}"
             error.close()
             if not 500 <= error.code < 600:
                 break
-        except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.IncompleteRead) as error:
-            reason = str(error)
+        except urllib.error.URLError as error:
+            reason = str(error.reason)
+            if isinstance(error.reason, ssl.SSLCertVerificationError):
+                break
+        # socket.timeout is a separate class before Python 3.10.
+        except (ConnectionError, socket.timeout, TimeoutError, http.client.IncompleteRead) as error:
+            reason = str(error) or type(error).__name__
         if attempt < 2:
             sleep(2)
     raise ScanError(f"Could not download gitleaks {asset} ({reason}). Check access to GitHub Releases.")
@@ -103,11 +116,12 @@ def main(workspace=None, *, download=download_archive, checksums=CHECKSUMS):
             download(asset, archive)
             verify_checksum(archive, asset, checksums[asset])
             extract_binary(archive, binary)
-            result = subprocess.run([str(binary), "git", "--redact", "--no-banner", "--verbose", "."], cwd=workspace)
-            if result.returncode == 1:
+            result = subprocess.run([str(binary), "git", "--redact", "--no-banner", "--verbose",
+                                     "--exit-code", str(LEAKS_FOUND), "."], cwd=workspace)
+            if result.returncode == LEAKS_FOUND:
                 raise ScanError("Gitleaks found secrets. Rotate any real secret. For a proven false positive, add "
                                 "gitleaks:allow inline or put its exact historical fingerprint in .gitleaksignore. "
-                                "Never ignore a path.")
+                                "Never ignore a whole path.")
             if result.returncode != 0:
                 raise ScanError(f"Gitleaks exited with code {result.returncode}. Check the scan output for the failure.")
     except OSError as error:

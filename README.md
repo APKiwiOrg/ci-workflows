@@ -920,12 +920,20 @@ the release checksum file before extracting the executable.
 
 A missing or shallow checkout needs `fetch-depth: 0`. An unsupported OS or architecture needs a Linux x64
 or arm64 runner. The download requires access to GitHub Releases and writable temporary storage outside the
-checkout. A checksum mismatch or a missing, unreadable or non-regular binary means the archive must be
-verified. An unexpected gitleaks exit code points to the scan output for diagnosis.
+checkout. Connection failures, timeouts, HTTP 5xx and a body shorter than its `Content-Length` are retried, up
+to three attempts. Any other HTTP status and a certificate failure stop at once. A checksum mismatch or a
+missing, unreadable or non-regular binary means the archive must be verified.
 
-Gitleaks reads `.gitleaks.toml` and `.gitleaksignore` from the repository root. Rotate real secrets. For a
-proven false positive, add `gitleaks:allow` inline on the affected line or put the exact fingerprint of a
-historical finding in `.gitleaksignore`. Never ignore a path.
+Gitleaks runs with a findings exit code of its own, since it also exits 1 on its own errors such as an
+unreadable config. Findings fail the job with the advice below, and any other gitleaks exit code fails it
+with that code and points to the scan output.
+
+Gitleaks reads `.gitleaks.toml` and `.gitleaksignore` from the repository root. Rotate real secrets, then put
+the fingerprint of each historical finding of the dead secret in `.gitleaksignore`. For a proven false
+positive, add `gitleaks:allow` inline on the affected line or put the exact fingerprint of a historical
+finding in `.gitleaksignore`. A generated file whose values a rule misreads, such as a lock of SHA-256 file
+hashes, gets an allowlist in `.gitleaks.toml` for that value shape in that one file. Never ignore a whole
+path.
 
 ```yaml
 test-secrets:

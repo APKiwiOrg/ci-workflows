@@ -5,11 +5,13 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import ssl
 import subprocess
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import http.client
 import urllib.error
 
 SCRIPT = Path(__file__).resolve().parents[2] / ".github/actions/ci-secret-scan/scan.py"
@@ -115,15 +117,18 @@ class CheckoutScanTests(unittest.TestCase):
     def test_exit_zero_passes(self):
         self.assertEqual(self.run_scan(release_archive()), (0, ""))
 
-    def test_exit_one_explains_leak_remediation(self):
-        result = self.run_scan(release_archive(b"#!/bin/sh\nexit 1\n"))
+    def test_findings_exit_explains_leak_remediation(self):
+        exit_with_requested_code = (b"#!/bin/sh\nwhile [ $# -gt 0 ]; do\n"
+                                    b"  if [ \"$1\" = --exit-code ]; then exit \"$2\"; fi\n  shift\ndone\nexit 0\n")
+        result = self.run_scan(release_archive(exit_with_requested_code))
         self.assert_scan_refused(result, "Rotate")
-        for instruction in ("gitleaks:allow", "exact historical fingerprint", ".gitleaksignore", "Never ignore a path"):
+        for instruction in ("gitleaks:allow", "exact historical fingerprint", ".gitleaksignore", "Never ignore a whole path"):
             self.assertIn(instruction, result[1])
 
-    def test_exit_two_names_the_unexpected_code(self):
-        result = self.run_scan(release_archive(b"#!/bin/sh\nexit 2\n"))
-        self.assert_scan_refused(result, "code 2")
+    def test_gitleaks_error_exit_names_the_code(self):
+        result = self.run_scan(release_archive(b"#!/bin/sh\nexit 1\n"))
+        self.assert_scan_refused(result, "code 1")
+        self.assertNotIn("Rotate", result[1])
 
 
 class PlatformTests(unittest.TestCase):
@@ -174,21 +179,44 @@ class DownloadTests(unittest.TestCase):
         self.archive = Path(temp.name) / "release.tar.gz"
         self.sleep = Mock()
 
-    def test_http_503_is_retried(self):
-        opener = Mock(side_effect=[self.http_error(503), io.BytesIO(b"archive")])
-        scan.download_archive("linux_x64", self.archive, opener=opener, sleep=self.sleep)
-        self.assertEqual(self.archive.read_bytes(), b"archive")
-        self.assertEqual(opener.call_count, 2)
-        self.sleep.assert_called_once()
+    def test_transient_failures_are_retried(self):
+        failures = {
+            "HTTP 503": self.http_error(503),
+            "short read": Response(b"arc", length=7),
+            "incomplete read": http.client.IncompleteRead(b"arc", 4),
+            "connection reset": urllib.error.URLError(ConnectionResetError("reset")),
+        }
+        for name, failure in failures.items():
+            with self.subTest(name):
+                self.sleep.reset_mock()
+                opener = Mock(side_effect=[failure, Response(b"archive")])
+                scan.download_archive("linux_x64", self.archive, opener=opener, sleep=self.sleep)
+                self.assertEqual(self.archive.read_bytes(), b"archive")
+                self.assertEqual(opener.call_count, 2)
+                self.sleep.assert_called_once()
 
-    def test_http_404_is_refused_without_retry(self):
-        opener = Mock(side_effect=[self.http_error(404), io.BytesIO(b"archive")])
-        with self.assertRaisesRegex(scan.ScanError, "HTTP 404"):
-            scan.download_archive("linux_x64", self.archive, opener=opener, sleep=self.sleep)
-        opener.assert_called_once()
-        self.sleep.assert_not_called()
-        self.assertFalse(self.archive.exists())
+    def test_permanent_failures_are_refused_without_retry(self):
+        failures = {
+            "HTTP 404": self.http_error(404),
+            "certificate": urllib.error.URLError(ssl.SSLCertVerificationError("certificate verify failed")),
+        }
+        for name, failure in failures.items():
+            with self.subTest(name):
+                self.sleep.reset_mock()
+                opener = Mock(side_effect=[failure, Response(b"archive")])
+                with self.assertRaisesRegex(scan.ScanError, "Could not download"):
+                    scan.download_archive("linux_x64", self.archive, opener=opener, sleep=self.sleep)
+                opener.assert_called_once()
+                self.sleep.assert_not_called()
 
     @staticmethod
     def http_error(status):
         return urllib.error.HTTPError("https://example.test/release.tar.gz", status, "error", {}, io.BytesIO())
+
+
+class Response(io.BytesIO):
+    """An HTTP body whose Content-Length header can claim more bytes than it carries."""
+
+    def __init__(self, body, length=None):
+        super().__init__(body)
+        self.headers = {"Content-Length": str(len(body) if length is None else length)}

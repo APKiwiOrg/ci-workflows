@@ -37,6 +37,9 @@ jobs:
             fi
             git -C "$repo" add fixture.txt
             git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.test commit -qm Fixture
+            # The second commit leaves HEAD clean, so only a scan of history can find the leak.
+            echo 'benign fixture' > "$repo/fixture.txt"
+            git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.test commit -qam Clean --allow-empty
           done
           scanner="$GITHUB_WORKSPACE/.github/actions/ci-secret-scan/scan.py"
           status=0
