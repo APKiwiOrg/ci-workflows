@@ -905,9 +905,10 @@ lookup reads one page of 100 markers, and more markers than that gives `reuse` f
 ### ci-secret-scan
 
 Scans the checkout's full Git history for secrets with gitleaks. Run it in its own `Test: secrets` job
-on full and partial runs. The job needs `contents: read`, a five-minute timeout and a checkout with
-`fetch-depth: 0`. A public repository uses `ubuntu-26.04`. A private repository with a runner class check
-can use `${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}`.
+on full and partial runs. The job needs `contents: read`, a checkout with `fetch-depth: 0` and a timeout
+sized to the history: a history of about 5,300 commits and 157 MB of patches took 4m50s on a 2-vCPU
+runner, so 10 minutes suits most repositories and the largest need 20. A public repository uses
+`ubuntu-26.04`. A private repository can use `${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}`.
 
 The action supports Linux x64 (`x86_64` or `amd64`) and Linux arm64 (`aarch64` or `arm64`). It downloads
 gitleaks 8.30.1 from GitHub Releases and verifies the archive against the platform's pinned SHA-256 from
@@ -939,7 +940,7 @@ path.
 test-secrets:
   name: 'Test: secrets'
   runs-on: ubuntu-26.04
-  timeout-minutes: 5
+  timeout-minutes: 10
   permissions:
     contents: read
   steps:
