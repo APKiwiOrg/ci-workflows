@@ -778,16 +778,17 @@ selected until a run passes.
 
 A branch with no such run, such as a feature branch on its first push, is compared the same way with the
 repository's default branch, as the push event names it, from one more page of runs: the newest passing run
-there whose commit is an ancestor of `HEAD` is the base. Each passing run was itself compared with the one that passed before it, back to
-a full pass, so an ancestor that passed on the default branch is as sound a base as one on the branch. A run on
-the default branch that passed by reusing a full pass of its tree counts as passing, the same as on the branch.
-A push to the default branch itself never looks further. When neither branch has a passing ancestor, the push is
-a full run.
+there whose commit is an ancestor of `HEAD` is the base. Each passing run was itself compared with the one that
+passed before it, back to a full pass, so an ancestor that passed on the default branch is as sound a base as
+one on the branch. A run on the default branch that passed by reusing a full pass of its tree counts as
+passing, the same as on the branch. A push to the default branch itself never looks further. When neither
+branch has a passing ancestor, the push is a full run. So is a push whose branch already has a full page of
+runs and none it can compare with, since an older failed run on the next page would otherwise go unseen.
 
 A `schedule` or `workflow_dispatch` run is full by its event, so when it fails no change in the diff explains
 it. When such a run failed or timed out after the base run started, on the branch the base came from, or on a
-branch that has no passing run at all, the push is a full run until a run passes. The reason names the run and
-branch the push compared with, for example
+branch that has no passing run it can compare with, the push is a full run until a run passes. The reason names
+the run and branch the push compared with, for example
 `3 files changed since passing run 1234567890 on main (1a2b3c4). Segments: unit`, and a full run found by
 comparing adds the same, as in
 `Full run: global.json changes shared files. 3 files changed since passing run 1234567890 on main (1a2b3c4)`.

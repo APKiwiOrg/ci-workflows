@@ -685,8 +685,8 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(fetch.calls, [RUNS_PATH])
         self.assertFalse([c for c in git.calls if c[0] == "diff"])
 
-    # A branch's first push has no passing run of its own, so it is compared with the default branch.
     def first_push(self, main_runs, branch_runs=(), git=None, event=PUSH_EVENT):
+        """A push to FEATURE with the given completed runs on it and on the default branch."""
         fetch = PagedFetch({FEATURE_RUNS_PATH: list(branch_runs), RUNS_PATH: list(main_runs)})
         result, git = self.push(git=git, fetch=fetch, workflow=FEATURE, event=event)
         return result, git, fetch
@@ -706,6 +706,17 @@ class DecideTests(unittest.TestCase):
                     False, ["unit"], "1 file changed since passing run 1 on main (aaaaaaa). Segments: unit", 1))
                 self.assertEqual(fetch.calls, [FEATURE_RUNS_PATH, RUNS_PATH])
                 self.assertEqual(git.calls[-1], ["diff", "--name-only", "-z", "--no-renames", BASE + ".." + HEAD])
+
+    def test_branch_with_a_full_page_of_runs_and_no_base_is_a_full_run_without_reading_the_default_branch(self):
+        # A failed schedule or dispatch run could sit on the unread next page.
+        branch_runs = [passing_run(10 + i, OTHER, "2026-01-20T10:%02d:00Z" % i, conclusion="failure")
+                       for i in range(scope.RUNS_PER_PAGE)]
+        git = FakeGit(present=[BASE, OTHER], ancestors=[BASE, OTHER], diff=names("src/core/a.py"))
+        result, _, fetch = self.first_push([passing_run()], branch_runs, git=git)
+        self.assertEqual(result, scope.Scope(
+            True, ["api", "unit"],
+            "Full run: no passing run of this workflow in the newest %d on feature/x" % scope.RUNS_PER_PAGE, None))
+        self.assertEqual(fetch.calls, [FEATURE_RUNS_PATH])
 
     def test_control_branch_with_its_own_passing_run_never_reads_the_default_branch(self):
         git = FakeGit(present=[BASE, OTHER], ancestors=[BASE, OTHER], diff=names("src/core/a.py"))

@@ -8,23 +8,23 @@ The rules file lists segments and the globs that select them:
     ignore: docs/** **/*.md
 
 A push to a branch is compared with the newest passing run of the same workflow on that branch whose commit
-is an ancestor of HEAD, read from the Actions API. A branch with no such run, such as on its first push, is
-compared the same way with the newest passing run on the default branch the push event names. So a push never
-selects less than every change since the last run that passed: the segments a failed or cancelled push run
-touched stay selected until a run passes. A schedule or dispatch run is full by its event, so when it fails
-there is no change in the next diff to explain it. When such a run of this workflow failed on the branch the
-base came from after the base run started, so the base run could not have seen it, or failed on a branch with
-no passing run, the next push is a full run until a run passes. The reason names the run and branch compared
-with. A pull request is compared three-dot with its base.
+is an ancestor of HEAD, read from the Actions API. A branch with no such run among its newest page of runs,
+such as on its first push, is compared the same way with the newest passing run on the default branch the
+push event names. So a push never selects less than every change since the last run that passed: the segments
+a failed or cancelled push run touched stay selected until a run passes. A schedule or dispatch run is full by
+its event, so when it fails there is no change in the next diff to explain it. When such a run of this
+workflow failed on the branch the base came from after the base run started, so the base run could not have
+seen it, or failed on a branch with no passing run to compare with, the next push is a full run until a run
+passes. The reason names the run and branch compared with. A pull request is compared three-dot with its base.
 
-A run is full when the event or ref asks for one, when the rules cannot be read, when there is no base
-commit to compare with (no passing run on the branch or the default branch, an API error, a base the clone
-cannot fetch), when a
-schedule or dispatch run failed since the base, when the rules file or the workflow file itself changed, when
-a changed file matches a `full` glob, or when a changed file matches no rule at all, so a new folder is never
-silently left untested. Otherwise the run needs the segments whose globs
-match a changed file. On a full run every test job runs, whatever `segments` lists. `segments` then holds the
-segments the rules name, which is empty when the rules file is missing or empty.
+A run is full when the event or ref asks for one, when the rules cannot be read, when there is no base commit
+to compare with (no passing run on the branch or the default branch, a full page of runs on the branch with
+none that passed, an API error, a base the clone cannot fetch), when a schedule or dispatch run failed since
+the base, when the rules file or the workflow file itself changed, when a changed file matches a `full` glob,
+or when a changed file matches no rule at all, so a new folder is never silently left untested. Otherwise the
+run needs the segments whose globs match a changed file. On a full run every test job runs, whatever
+`segments` lists. `segments` then holds the segments the rules name, which is empty when the rules file is
+missing or empty.
 
 A caller can name the events whose passing run may be that base, since a manual run that takes inputs can
 pass without testing what a push tests.
@@ -341,6 +341,9 @@ def _branch_base(workflow, branch, head, fetch, git):
             if queued is not None:
                 return Base(head, queued, branch), None
             return Base(sha, run, branch), None
+    if len(runs) >= RUNS_PER_PAGE:
+        # A failed full run on an unread page would keep the push full, so no other branch may stand in.
+        return None, "Full run: no passing run of this workflow in the newest %d on %s" % (len(runs), branch)
     return None, None
 
 

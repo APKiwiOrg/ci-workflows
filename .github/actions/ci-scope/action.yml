@@ -7,12 +7,12 @@ description: Decide which test segments a run needs from the files its change to
 # last run that passed. A branch with no such run, such as on its first push, is compared the same way with
 # the default branch. A schedule or dispatch run that failed after that run started keeps the push full,
 # since no change in the diff explains it. The reason names the run and branch compared with. A pull request
-# is compared three-dot with its base. A schedule, a manual
-# dispatch, a tag, a missing or malformed rules file, no passing run to compare with, an API error, a base
-# commit that cannot be found, a change to the rules file or the workflow file, a change to a `full` file or
-# a file no rule covers each make a full run, with the reason in the `reason` output. On a full run every test job runs whatever `segments`
-# holds, and `segments` may be empty. The calling job checks the repository out with `fetch-depth: 0` first
-# and grants `actions: read` and `contents: read`.
+# is compared three-dot with its base. A schedule, a manual dispatch, a tag, a missing or malformed rules file,
+# no passing run to compare with, an API error, a base commit that cannot be found, a change to the rules file
+# or the workflow file, a change to a `full` file or a file no rule covers each make a full run, with the
+# reason in the `reason` output. On a full run every test job runs whatever `segments` holds, and `segments`
+# may be empty. The calling job checks the repository out with `fetch-depth: 0` first and grants
+# `actions: read` and `contents: read`.
 
 inputs:
   rules:
