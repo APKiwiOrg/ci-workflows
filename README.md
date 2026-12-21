@@ -774,12 +774,27 @@ page of the newest completed runs of the same workflow on the branch from the Ac
 on `push`, `schedule` or `workflow_dispatch` in this repository, and walks them from newest to oldest. The
 first that passed and whose commit is an ancestor of `HEAD` is the base. So a push never selects less than
 every change since the last run that passed: the segments a failed or cancelled push run touched stay
-selected until a run passes. A `schedule` or `workflow_dispatch` run is full by its event, so when it fails
-no change in the diff explains it. When such a run failed or timed out after the base run started, the push is
-a full run until a run passes. The reason names the base, for example
-`3 files changed since the last passing run (1a2b3c4). Segments: unit`. A pull request compares three-dot
-with its base, so only the pull request's own changes count. A merge group compares two-dot with its base,
-because the queue builds the group's head on that base, so only the queued changes count.
+selected until a run passes.
+
+A branch with no such run, such as a feature branch on its first push, is compared the same way with the
+repository's default branch, as the push event names it, from one more page of runs: the newest passing run
+there whose commit is an ancestor of `HEAD` is the base. Each passing run was itself compared with the one that passed before it, back to
+a full pass, so an ancestor that passed on the default branch is as sound a base as one on the branch. A run on
+the default branch that passed by reusing a full pass of its tree counts as passing, the same as on the branch.
+A push to the default branch itself never looks further. When neither branch has a passing ancestor, the push is
+a full run.
+
+A `schedule` or `workflow_dispatch` run is full by its event, so when it fails no change in the diff explains
+it. When such a run failed or timed out after the base run started, on the branch the base came from, or on a
+branch that has no passing run at all, the push is a full run until a run passes. The reason names the run and
+branch the push compared with, for example
+`3 files changed since passing run 1234567890 on main (1a2b3c4). Segments: unit`, and a full run found by
+comparing adds the same, as in
+`Full run: global.json changes shared files. 3 files changed since passing run 1234567890 on main (1a2b3c4)`.
+
+A pull request compares three-dot with its base, so only the pull request's own changes count. A merge group
+compares two-dot with its base, because the queue builds the group's head on that base, so only the queued
+changes count.
 
 A merge queue puts on the branch the very commit its merge group run tested, built on the queue's base, which
 is that commit's first parent. When `base-events` names `merge_group` and the push's last passing run is on that
@@ -832,8 +847,8 @@ ignore: docs/** **/*.md
 
 A changed file selects every segment whose globs match it. The run is full, with the reason in `reason`, on
 a schedule, a manual dispatch or a tag, when the rules file is missing or has a malformed line, when there is
-no base commit to compare (no passing run on the branch yet, an API error, or a base the clone cannot
-fetch), when a schedule or dispatch run failed after the base run started, when the rules file or the workflow file
+no base commit to compare (no passing run on the branch or the default branch, an API error, or a base the
+clone cannot fetch), when a schedule or dispatch run failed after the base run started, when the rules file or the workflow file
 itself changed, when a changed file matches `full`, and when a changed file matches no line at all. That last
 rule means a new folder is never silently untested. The rules file and workflow file rules mean new rules,
 pins or gates never decide how much of their own change is tested, whatever segment a glob puts them in. A file that matches only `ignore`

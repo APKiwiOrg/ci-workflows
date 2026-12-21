@@ -8,14 +8,18 @@ The rules file lists segments and the globs that select them:
     ignore: docs/** **/*.md
 
 A push to a branch is compared with the newest passing run of the same workflow on that branch whose commit
-is an ancestor of HEAD, read from the Actions API. So a push never selects less than every change since the
-last run that passed: the segments a failed or cancelled push run touched stay selected until a run passes.
-A schedule or dispatch run is full by its event, so when it fails there is no change in the next diff to
-explain it. When such a run of this workflow on the branch failed after the base run started, so the base
-run could not have seen it, the next push is a full run until a run passes. A pull request is compared three-dot with its base.
+is an ancestor of HEAD, read from the Actions API. A branch with no such run, such as on its first push, is
+compared the same way with the newest passing run on the default branch the push event names. So a push never
+selects less than every change since the last run that passed: the segments a failed or cancelled push run
+touched stay selected until a run passes. A schedule or dispatch run is full by its event, so when it fails
+there is no change in the next diff to explain it. When such a run of this workflow failed on the branch the
+base came from after the base run started, so the base run could not have seen it, or failed on a branch with
+no passing run, the next push is a full run until a run passes. The reason names the run and branch compared
+with. A pull request is compared three-dot with its base.
 
 A run is full when the event or ref asks for one, when the rules cannot be read, when there is no base
-commit to compare with (no passing run on the branch, an API error, a base the clone cannot fetch), when a
+commit to compare with (no passing run on the branch or the default branch, an API error, a base the clone
+cannot fetch), when a
 schedule or dispatch run failed since the base, when the rules file or the workflow file itself changed, when
 a changed file matches a `full` glob, or when a changed file matches no rule at all, so a new folder is never
 silently left untested. Otherwise the run needs the segments whose globs
@@ -79,6 +83,13 @@ class Workflow(NamedTuple):
     # Events whose passing run may be a push's base. A caller narrows this when one of its events can pass
     # without testing what a push tests, such as a manual dispatch that takes inputs.
     base_events: Tuple[str, ...] = DEFAULT_BASE_EVENTS
+
+
+class Base(NamedTuple):
+    """The commit a push is compared with and the passing run on `branch` that tested it."""
+    sha: str
+    run: dict
+    branch: str
 
 
 class Rules(NamedTuple):
@@ -175,19 +186,23 @@ def _count(files):
     return "1 file changed" if len(files) == 1 else "%d files changed" % len(files)
 
 
+def _compared(reason, files, since):
+    """A full-run reason found by comparing, followed by what the files changed since when that is named."""
+    return "%s. %s%s" % (reason, _count(files), since) if since else reason
+
+
 def select(rules, files, since=""):
     # type: (Rules, Sequence[str], str) -> Tuple[bool, List[str], str]
-    """Pick the segments a set of changed files needs. Returns (full, segments, reason). `since` follows the
-    file count in the reason of a partial run, naming what the files changed since."""
+    """Pick the segments changed files need as (full, segments, reason), the reason naming what they changed since."""
     every = sorted(rules.segments)
     for path in files:
         if _any(rules.full, path):
-            return True, every, "Full run: %s changes shared files" % path
+            return True, every, _compared("Full run: %s changes shared files" % path, files, since)
     hit = set()
     for path in files:
         named = [name for name, globs in rules.segments.items() if _any(globs, path)]
         if not named and not _any(rules.ignore, path):
-            return True, every, "Full run: %s matches no rule" % path
+            return True, every, _compared("Full run: %s matches no rule" % path, files, since)
         hit.update(named)
     segments = sorted(hit)
     if segments:
@@ -256,8 +271,8 @@ def _run_link(run):
     return url if isinstance(url, str) and url else "run %s" % run.get("id")
 
 
-def _failed_reason(workflow, run):
-    return "Full run: the last full run on %s failed (%s)" % (workflow.branch, _run_link(run))
+def _failed_reason(branch, run):
+    return "Full run: the last full run on %s failed (%s)" % (branch, _run_link(run))
 
 
 def _merge_group_runs(workflow, head, fetch):
@@ -279,45 +294,37 @@ def _first_parent(head, git):
     return parent if _is_sha(parent) else None
 
 
-def _queue_tested(workflow, head, base, fetch, git):
-    # type: (Workflow, str, str, github_api.Fetch, GitRunner) -> bool
-    """True when a passing merge group run of the workflow tested HEAD as built on the push's own base."""
+def _queue_run(workflow, head, base, fetch, git):
+    # type: (Workflow, str, str, github_api.Fetch, GitRunner) -> Optional[dict]
+    """A passing merge group run of the workflow that tested HEAD as built on the push's own base, or None."""
     # The queue builds HEAD on its base, so HEAD's first parent is the commit the group run compared with. Any
     # other base left changes between the two untested, such as those of a push that failed.
     if _first_parent(head, git) != base:
-        return False
-    return any(run.get("conclusion") == "success" and run.get("head_sha") == head and _counts(run, workflow)
-               for run in _merge_group_runs(workflow, head, fetch))
+        return None
+    return next((run for run in _merge_group_runs(workflow, head, fetch)
+                 if run.get("conclusion") == "success" and run.get("head_sha") == head and _counts(run, workflow)),
+                None)
 
 
-def last_passing_base(workflow, head, fetch, git):
-    # type: (Workflow, str, github_api.Fetch, GitRunner) -> Tuple[Optional[str], str]
-    """Walk the workflow's completed runs on the branch from newest to oldest. The first passing run whose
-    commit is in the clone and an ancestor of HEAD is the base. A schedule or dispatch run that failed and
-    either is met before the base or finished after the base run was created makes a full run, since the base
-    run's own scope could not have seen that failure. Returns (base, "") or (None, the full-run reason)."""
-    if not (workflow.repo and workflow.path and workflow.branch):
-        return None, "Full run: cannot tell which workflow and branch this run belongs to"
-    unknown = sorted(set(workflow.base_events) - set(BASE_EVENTS))
-    if unknown:
-        return None, "Full run: base-events names %s, and only %s can be a base" % (
-            ", ".join(unknown), ", ".join(BASE_EVENTS))
+def _branch_base(workflow, branch, head, fetch, git):
+    # type: (Workflow, str, str, github_api.Fetch, GitRunner) -> Tuple[Optional[Base], Optional[str]]
+    """The base from the workflow's runs on one branch, a full-run reason, or neither when none can be the base."""
     # Completed only, so runs still going (this one among them) do not use up the page.
     path = "/repos/%s/actions/workflows/%s/runs?branch=%s&status=completed&per_page=%d" % (
         workflow.repo, urllib.parse.quote(posixpath.basename(workflow.path), safe=""),
-        urllib.parse.quote(workflow.branch, safe=""), RUNS_PER_PAGE)
+        urllib.parse.quote(branch, safe=""), RUNS_PER_PAGE)
     try:
         runs = fetch(path).get("workflow_runs")
         if not isinstance(runs, list):
             raise github_api.ApiError("the answer holds no run list")
     except Exception as error:  # noqa: BLE001 Any doubt about the base means a full run.
-        return None, "Full run: the last passing run could not be read (%s)" % error
+        return None, "Full run: the last passing run on %s could not be read (%s)" % (branch, error)
     counted = sorted((run for run in runs if _counts(run, workflow)), key=_created, reverse=True)
     # A failed push run needs nothing here: the change that broke it is still in the diff.
     failed = [run for run in counted if _failed_full(run)]
     for run in counted:
         if _failed_full(run):
-            return None, _failed_reason(workflow, run)
+            return None, _failed_reason(branch, run)
         sha = run.get("head_sha")
         # A commit the clone does not hold is passed over: it was force-pushed away or never fetched.
         # A passing run of an event the caller left out is passed over: it may not have tested what a push
@@ -326,13 +333,44 @@ def last_passing_base(workflow, head, fetch, git):
                 and git(["cat-file", "-e", sha + "^{commit}"])[0] == 0
                 and git(["merge-base", "--is-ancestor", sha, head])[0] == 0):
             started = github_api.parse_time(run.get("created_at"))
+            # The base run's own scope could not have seen a failure that ended after it started.
             late = [other for other in failed if started is None or _finished(other) >= started]
             if late:
-                return None, _failed_reason(workflow, late[0])
-            if "merge_group" in workflow.base_events and _queue_tested(workflow, head, sha, fetch, git):
-                return head, ""
-            return sha, ""
-    return None, "Full run: no passing run of this workflow on %s to compare with" % workflow.branch
+                return None, _failed_reason(branch, late[0])
+            queued = _queue_run(workflow, head, sha, fetch, git) if "merge_group" in workflow.base_events else None
+            if queued is not None:
+                return Base(head, queued, branch), None
+            return Base(sha, run, branch), None
+    return None, None
+
+
+def last_passing_base(workflow, head, fetch, git, default_branch=""):
+    # type: (Workflow, str, github_api.Fetch, GitRunner, str) -> Tuple[Optional[Base], str]
+    """The push's base from its own branch, else from the default branch, or (None, the full-run reason)."""
+    if not (workflow.repo and workflow.path and workflow.branch):
+        return None, "Full run: cannot tell which workflow and branch this run belongs to"
+    unknown = sorted(set(workflow.base_events) - set(BASE_EVENTS))
+    if unknown:
+        return None, "Full run: base-events names %s, and only %s can be a base" % (
+            ", ".join(unknown), ", ".join(BASE_EVENTS))
+    branches = [workflow.branch]
+    # A passing ancestor on the default branch is as sound a base as one on the branch: each passing run was
+    # compared with the one before it, back to a full pass. So a branch's first push need not be full.
+    if default_branch and default_branch != workflow.branch:
+        branches.append(default_branch)
+    for branch in branches:
+        base, reason = _branch_base(workflow, branch, head, fetch, git)
+        if base is not None or reason:
+            return base, reason or ""
+    return None, "Full run: no passing run of this workflow on %s to compare with" % " or ".join(branches)
+
+
+def push_default_branch(event):
+    # type: (dict) -> str
+    """The repository's default branch as the push event names it, or empty when it names none."""
+    repository = event.get("repository")
+    branch = repository.get("default_branch") if isinstance(repository, dict) else None
+    return branch if isinstance(branch, str) else ""
 
 
 def changed_files(base, head, three_dot, git):
@@ -370,10 +408,11 @@ def decide(event_name, event, ref_type, rules_text, head, git, fetch, workflow, 
     since = ""
     three_dot = False
     if event_name == "push":
-        base, reason = last_passing_base(workflow, head, fetch, git)
-        if base is None:
+        found, reason = last_passing_base(workflow, head, fetch, git, push_default_branch(event))
+        if found is None:
             return Scope(True, every, reason, None)
-        since = " since the last passing run (%s)" % base[:7]
+        base = found.sha
+        since = " since passing run %s on %s (%s)" % (found.run.get("id"), found.branch, base[:7])
     elif event_name == "pull_request":
         base, three_dot = pull_request_base(event), True
     elif event_name == "merge_group":
@@ -386,10 +425,12 @@ def decide(event_name, event, ref_type, rules_text, head, git, fetch, workflow, 
         return Scope(True, every, NO_BASE, None)
     if _repo_path(rules_path) in files:
         # New rules must not decide how much of their own change is tested.
-        return Scope(True, every, "Full run: %s changes the rules" % _repo_path(rules_path), len(files))
+        reason = "Full run: %s changes the rules" % _repo_path(rules_path)
+        return Scope(True, every, _compared(reason, files, since), len(files))
     if workflow.path and workflow.path in files:
         # Nor may a new workflow, whose pins and gates decide what every job runs.
-        return Scope(True, every, "Full run: %s changes the workflow" % workflow.path, len(files))
+        reason = "Full run: %s changes the workflow" % workflow.path
+        return Scope(True, every, _compared(reason, files, since), len(files))
     full, segments, reason = select(rules, files, since)
     return Scope(full, segments, reason, len(files))
 

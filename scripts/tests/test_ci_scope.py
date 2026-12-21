@@ -27,6 +27,9 @@ _spec.loader.exec_module(scope)
 BASE = "a" * 40
 HEAD = "b" * 40
 OTHER = "d" * 40
+# In the clone but not an ancestor of HEAD, and not in the clone at all.
+STRAY = "e" * 40
+GONE = "f" * 40
 ZEROS = "0" * 40
 REPO = "example-org/example-app"
 RUN_ID = "900"
@@ -35,6 +38,9 @@ RUNS_PATH = "/repos/%s/actions/workflows/ci.yml/runs?branch=main&status=complete
 MERGE_GROUP_PATH = ("/repos/%s/actions/workflows/ci.yml/runs?event=merge_group&head_sha=%s&status=completed"
                     "&per_page=20" % (REPO, "b" * 40))
 QUEUED = WORKFLOW._replace(base_events=("push", "schedule", "workflow_dispatch", "merge_group"))
+FEATURE = WORKFLOW._replace(branch="feature/x")
+FEATURE_RUNS_PATH = RUNS_PATH.replace("branch=main", "branch=feature%2Fx")
+PUSH_EVENT = {"before": OTHER, "repository": {"default_branch": "main"}}
 
 RULES_TEXT = """\
 # comment
@@ -309,6 +315,12 @@ class SelectTests(unittest.TestCase):
                          (False, ["api"], "1 file changed since X. Segments: api"))
         self.assertEqual(scope.select(self.rules, ["docs/a.md"], " since X"),
                          (False, [], "1 file changed since X. No segment affected"))
+        self.assertEqual(
+            scope.select(self.rules, ["global.json"], " since X"),
+            (True, ["api", "unit"], "Full run: global.json changes shared files. 1 file changed since X"))
+        self.assertEqual(
+            scope.select(self.rules, ["tools/new.py"], " since X"),
+            (True, ["api", "unit"], "Full run: tools/new.py matches no rule. 1 file changed since X"))
 
 
 class FullEventTests(unittest.TestCase):
@@ -391,7 +403,7 @@ class DecideTests(unittest.TestCase):
     def test_control_push_selects_segments_since_the_last_passing_run(self):
         result, git = self.push()
         self.assertEqual(result, scope.Scope(
-            False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
+            False, ["unit"], "1 file changed since passing run 1 on main (aaaaaaa). Segments: unit", 1))
         self.assertEqual(git.calls[-1], ["diff", "--name-only", "-z", "--no-renames", BASE + ".." + HEAD])
 
     def test_push_reads_one_page_of_completed_runs_of_this_workflow_on_the_branch(self):
@@ -499,7 +511,7 @@ class DecideTests(unittest.TestCase):
         git = FakeGit(present=[BASE, HEAD], ancestors=[BASE, HEAD], diff=b"", first_parent=BASE)
         result, git = self.push(git=git, fetch=fetch, workflow=QUEUED)
         self.assertEqual(result, scope.Scope(
-            False, [], "0 files changed since the last passing run (bbbbbbb). No segment affected", 0))
+            False, [], "0 files changed since passing run 5 on main (bbbbbbb). No segment affected", 0))
         self.assertEqual(git.calls[-1], ["diff", "--name-only", "-z", "--no-renames", HEAD + ".." + HEAD])
 
     def test_merge_group_run_on_a_base_whose_push_failed_is_not_the_base(self):
@@ -510,7 +522,7 @@ class DecideTests(unittest.TestCase):
                       first_parent=OTHER)
         result, git = self.push(git=git, fetch=fetch, workflow=QUEUED)
         self.assertEqual(result, scope.Scope(
-            False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
+            False, ["unit"], "1 file changed since passing run 1 on main (aaaaaaa). Segments: unit", 1))
         self.assertEqual(git.calls[-1], ["diff", "--name-only", "-z", "--no-renames", BASE + ".." + HEAD])
 
     def test_control_merge_group_left_out_of_base_events_is_never_looked_up(self):
@@ -526,14 +538,14 @@ class DecideTests(unittest.TestCase):
         git = FakeGit(present=[BASE, OTHER], ancestors=[BASE], diff=names("src/core/a.py"), first_parent=BASE)
         result, _ = self.push(git=git, fetch=fetch, workflow=QUEUED)
         self.assertEqual(result, scope.Scope(
-            False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
+            False, ["unit"], "1 file changed since passing run 1 on main (aaaaaaa). Segments: unit", 1))
 
     def test_failed_merge_group_lookup_falls_back_to_the_branch_runs(self):
         fetch = PagedFetch({RUNS_PATH: [passing_run()], MERGE_GROUP_PATH: scope.github_api.ApiError("HTTP 403")})
         git = FakeGit(present=[BASE], ancestors=[BASE], diff=names("src/core/a.py"), first_parent=BASE)
         result, _ = self.push(git=git, fetch=fetch, workflow=QUEUED)
         self.assertEqual(result, scope.Scope(
-            False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
+            False, ["unit"], "1 file changed since passing run 1 on main (aaaaaaa). Segments: unit", 1))
 
     def test_full_run_failing_after_the_merge_group_pass_is_a_full_run(self):
         fetch = PagedFetch({RUNS_PATH: [passing_run(1, BASE, "2026-01-19T10:00:00Z"),
@@ -558,7 +570,7 @@ class DecideTests(unittest.TestCase):
         runs = [failed_full_run(conclusion="success"), passing_run(1, BASE, "2026-01-19T10:00:00Z")]
         result, _ = self.push(fetch=FakeFetch(runs))
         self.assertEqual(result, scope.Scope(
-            False, ["unit"], "1 file changed since the last passing run (aaaaaaa). Segments: unit", 1))
+            False, ["unit"], "1 file changed since passing run 2 on main (aaaaaaa). Segments: unit", 1))
 
     def test_failed_or_timed_out_dispatch_and_schedule_runs_are_a_full_run(self):
         for event in ("schedule", "workflow_dispatch"):
@@ -647,7 +659,9 @@ class DecideTests(unittest.TestCase):
         git = FakeGit(present=[BASE], ancestors=[BASE], diff=names("src/core/a.py", ".github/workflows/ci.yml"))
         result, _ = self.push(rules_text=rules, git=git)
         self.assertEqual(result, scope.Scope(
-            True, ["unit", "workflows"], "Full run: .github/workflows/ci.yml changes the workflow", 2))
+            True, ["unit", "workflows"],
+            "Full run: .github/workflows/ci.yml changes the workflow. 2 files changed since passing run 1 on main"
+            " (aaaaaaa)", 2))
 
     def test_control_another_workflow_file_changed_is_partial(self):
         rules = "unit: src/core/**\nworkflows: .github/workflows/**\n"
@@ -663,11 +677,88 @@ class DecideTests(unittest.TestCase):
                               git, FakeFetch(), WORKFLOW, ".github/ci-scope.txt")
         self.assertEqual(result.reason, "Full run: .github/workflows/ci.yml changes the workflow")
 
-    def test_no_passing_run_is_a_full_run(self):
-        result, git = self.push(fetch=FakeFetch([]))
+    def test_no_passing_run_on_the_default_branch_itself_is_a_full_run(self):
+        fetch = FakeFetch([])
+        result, git = self.push(fetch=fetch, event=PUSH_EVENT)
         self.assertEqual(result, scope.Scope(
             True, ["api", "unit"], "Full run: no passing run of this workflow on main to compare with", None))
+        self.assertEqual(fetch.calls, [RUNS_PATH])
         self.assertFalse([c for c in git.calls if c[0] == "diff"])
+
+    # A branch's first push has no passing run of its own, so it is compared with the default branch.
+    def first_push(self, main_runs, branch_runs=(), git=None, event=PUSH_EVENT):
+        fetch = PagedFetch({FEATURE_RUNS_PATH: list(branch_runs), RUNS_PATH: list(main_runs)})
+        result, git = self.push(git=git, fetch=fetch, workflow=FEATURE, event=event)
+        return result, git, fetch
+
+    def test_branch_without_a_passing_run_compares_with_the_newest_passing_ancestor_on_the_default_branch(self):
+        cases = {
+            "first push": [],
+            "failed push": [passing_run(3, OTHER, "2026-01-20T10:00:00Z", conclusion="failure")],
+            "pass on a commit off the branch": [passing_run(3, STRAY, "2026-01-20T10:00:00Z")],
+        }
+        for name, branch_runs in cases.items():
+            with self.subTest(name):
+                main_runs = [passing_run(2, STRAY, "2026-01-19T12:00:00Z"), passing_run(1, BASE)]
+                git = FakeGit(present=[BASE, OTHER, STRAY], ancestors=[BASE, OTHER], diff=names("src/core/a.py"))
+                result, git, fetch = self.first_push(main_runs, branch_runs, git=git)
+                self.assertEqual(result, scope.Scope(
+                    False, ["unit"], "1 file changed since passing run 1 on main (aaaaaaa). Segments: unit", 1))
+                self.assertEqual(fetch.calls, [FEATURE_RUNS_PATH, RUNS_PATH])
+                self.assertEqual(git.calls[-1], ["diff", "--name-only", "-z", "--no-renames", BASE + ".." + HEAD])
+
+    def test_control_branch_with_its_own_passing_run_never_reads_the_default_branch(self):
+        git = FakeGit(present=[BASE, OTHER], ancestors=[BASE, OTHER], diff=names("src/core/a.py"))
+        result, git, fetch = self.first_push([passing_run()], [passing_run(3, OTHER)], git=git)
+        self.assertEqual(result, scope.Scope(
+            False, ["unit"], "1 file changed since passing run 3 on feature/x (ddddddd). Segments: unit", 1))
+        self.assertEqual(fetch.calls, [FEATURE_RUNS_PATH])
+
+    def test_default_branch_runs_that_cannot_be_a_base_leave_the_first_push_full(self):
+        refused = {
+            "not an ancestor": passing_run(1, STRAY),
+            "not in the clone": passing_run(1, GONE),
+            "a fork's code": passing_run(1, head_repo="someone/example-app"),
+            "another workflow": passing_run(1, path=".github/workflows/nightly.yml"),
+            "a pull request": passing_run(1, event="pull_request"),
+            "failed": passing_run(1, conclusion="failure"),
+        }
+        for name, run in refused.items():
+            with self.subTest(name):
+                git = FakeGit(present=[BASE, STRAY], ancestors=[BASE], diff=names("src/core/a.py"))
+                result, git, _ = self.first_push([run], git=git)
+                self.assertEqual(result, scope.Scope(
+                    True, ["api", "unit"],
+                    "Full run: no passing run of this workflow on feature/x or main to compare with", None))
+                self.assertFalse([c for c in git.calls if c[0] == "diff"])
+
+    def test_failed_full_run_on_the_branch_keeps_its_push_full_without_reading_the_default_branch(self):
+        result, _, fetch = self.first_push([passing_run()], [failed_full_run(event="workflow_dispatch")])
+        self.assertEqual(result, scope.Scope(
+            True, ["api", "unit"],
+            "Full run: the last full run on feature/x failed (https://github.com/%s/actions/runs/2)" % REPO, None))
+        self.assertEqual(fetch.calls, [FEATURE_RUNS_PATH])
+
+    def test_failed_full_run_on_the_default_branch_since_its_base_keeps_the_first_push_full(self):
+        result, _, _ = self.first_push([failed_full_run(), passing_run(1, BASE, "2026-01-19T10:00:00Z")])
+        self.assertEqual(result, scope.Scope(True, ["api", "unit"], self.FAILED_FULL_REASON, None))
+
+    def test_default_branch_api_error_keeps_the_first_push_full(self):
+        fetch = PagedFetch({FEATURE_RUNS_PATH: [], RUNS_PATH: scope.github_api.ApiError("HTTP 403")})
+        result, _ = self.push(fetch=fetch, workflow=FEATURE, event=PUSH_EVENT)
+        self.assertEqual(result, scope.Scope(
+            True, ["api", "unit"], "Full run: the last passing run on main could not be read (HTTP 403)", None))
+
+    def test_push_whose_event_names_no_default_branch_compares_with_its_own_branch_only(self):
+        events = [{"before": OTHER}, {"repository": None}, {"repository": "main"}, {"repository": {}},
+                  {"repository": {"default_branch": ""}}, {"repository": {"default_branch": 7}}]
+        for event in events:
+            with self.subTest(event=event):
+                result, _, fetch = self.first_push([passing_run()], event=event)
+                self.assertEqual(result, scope.Scope(
+                    True, ["api", "unit"], "Full run: no passing run of this workflow on feature/x to compare with",
+                    None))
+                self.assertEqual(fetch.calls, [FEATURE_RUNS_PATH])
 
     def test_only_runs_that_do_not_count_is_a_full_run(self):
         result, _ = self.push(fetch=FakeFetch([passing_run(3, BASE, head_repo="someone/example-app")]))
@@ -677,13 +768,14 @@ class DecideTests(unittest.TestCase):
     def test_api_error_is_a_full_run(self):
         result, git = self.push(fetch=FakeFetch(error=scope.github_api.ApiError("HTTP 403 for /x")))
         self.assertEqual(result, scope.Scope(
-            True, ["api", "unit"], "Full run: the last passing run could not be read (HTTP 403 for /x)", None))
+            True, ["api", "unit"], "Full run: the last passing run on main could not be read (HTTP 403 for /x)",
+            None))
         self.assertFalse([c for c in git.calls if c[0] == "diff"])
 
     def test_answer_without_a_run_list_is_a_full_run(self):
         result, _ = self.push(fetch=FakeFetch(answer={"total_count": 1}))
         self.assertTrue(result.full)
-        self.assertTrue(result.reason.startswith("Full run: the last passing run could not be read"))
+        self.assertTrue(result.reason.startswith("Full run: the last passing run on main could not be read"))
 
     def test_unknown_workflow_is_a_full_run_without_an_api_call(self):
         fetch = FakeFetch([passing_run()])
@@ -712,7 +804,9 @@ class DecideTests(unittest.TestCase):
 
     def test_empty_rules_file_is_a_full_run_with_no_known_segments(self):
         result, _ = self.push(rules_text="# nothing yet\n")
-        self.assertEqual(result, scope.Scope(True, [], "Full run: src/core/a.py matches no rule", 1))
+        self.assertEqual(result, scope.Scope(
+            True, [], "Full run: src/core/a.py matches no rule. 1 file changed since passing run 1 on main (aaaaaaa)",
+            1))
 
     def test_bad_rules_line_is_a_full_run(self):
         result, _ = self.push(rules_text=RULES_TEXT + "broken\n")
@@ -723,7 +817,9 @@ class DecideTests(unittest.TestCase):
         rules = RULES_TEXT + "ignore: **/*.txt\n"
         git = FakeGit(present=[BASE], ancestors=[BASE], diff=names("src/core/a.py", "rules/scope.txt"))
         result, _ = self.push(rules_text=rules, git=git, rules_path="rules/scope.txt")
-        self.assertEqual(result, scope.Scope(True, ["api", "unit"], "Full run: rules/scope.txt changes the rules", 2))
+        self.assertEqual(result, scope.Scope(
+            True, ["api", "unit"],
+            "Full run: rules/scope.txt changes the rules. 2 files changed since passing run 1 on main (aaaaaaa)", 2))
 
     def test_changed_rules_file_given_with_a_leading_dot_slash_is_a_full_run(self):
         git = FakeGit(present=[BASE], ancestors=[BASE], diff=names("src/core/a.py", "rules/scope.txt"))
@@ -744,7 +840,9 @@ class DecideTests(unittest.TestCase):
     def test_full_glob_change_counts_files(self):
         git = FakeGit(present=[BASE], ancestors=[BASE], diff=names("global.json", "src/core/a.py"))
         result, _ = self.push(git=git)
-        self.assertEqual(result, scope.Scope(True, ["api", "unit"], "Full run: global.json changes shared files", 2))
+        self.assertEqual(result, scope.Scope(
+            True, ["api", "unit"],
+            "Full run: global.json changes shared files. 2 files changed since passing run 1 on main (aaaaaaa)", 2))
 
     def test_odd_file_names_survive(self):
         git = FakeGit(present=[BASE], ancestors=[BASE], diff=names("src/core/odd name\n.py", "docs/x.md"))
@@ -955,7 +1053,7 @@ class MainEndToEndTest(unittest.TestCase):
                 "earlier=kept",
                 "full=false",
                 'segments=["api","unit"]',
-                "reason=3 files changed since the last passing run (%s). Segments: api, unit" % passed[:7],
+                "reason=3 files changed since passing run 1 on main (%s). Segments: api, unit" % passed[:7],
                 "changed=3",
             ])
 
