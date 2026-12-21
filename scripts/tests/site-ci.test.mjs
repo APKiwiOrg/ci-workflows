@@ -13,9 +13,9 @@ import { jobBlock, stepBlock, stepScript } from './workflow-steps.mjs'
 const workflowPath = fileURLToPath(new URL('../../.github/workflows/site-ci.yml', import.meta.url))
 const workflow = () => readFileSync(workflowPath, 'utf8')
 const job = (id) => jobBlock(workflowPath, id)
-const jobIds = ['checks', 'sql', 'repo', 'secrets', 'infra']
+const jobIds = ['checks', 'browser', 'sql', 'repo', 'secrets', 'infra']
 const siteStep = "'Test: site'"
-const browserStep = "'Test: browser'"
+const browserStep = 'Run Playwright'
 const importerStep = "'Test: importer'"
 const sqlStep = "'Test: sql'"
 const driftStep = 'Site template drift'
@@ -42,7 +42,7 @@ describe('every job is hardened', () => {
   })
 
   test('each job reads its runner class with the hosted fallback', () => {
-    const classes = { checks: 'BUILD', sql: 'DATABASE', repo: 'LIGHT', secrets: 'LIGHT', infra: 'LIGHT' }
+    const classes = { checks: 'BUILD', browser: 'BUILD', sql: 'DATABASE', repo: 'LIGHT', secrets: 'LIGHT', infra: 'LIGHT' }
     for (const [id, name] of Object.entries(classes)) {
       assert.ok(job(id).includes(`\n    runs-on: \${{ vars.CI_RUNNER_${name} || 'ubuntu-26.04' }}\n`), id)
     }
@@ -99,20 +99,22 @@ describe('site work is selected without repeating installs or builds', () => {
   })
 })
 
-describe('scope selects the site and SQL work independently', () => {
+describe('scope selects site checks, browser shards and SQL work', () => {
   for (const [label, full, segments, hasAccounts, want] of [
-    ['site only', false, ['site'], true, ['site']],
+    ['site only', false, ['site'], true, ['site', 'browser']],
     ['SQL only', false, ['sql'], true, ['sql']],
-    ['site and SQL', false, ['site', 'sql'], true, ['site', 'sql']],
-    ['full accounts site', true, [], true, ['site', 'sql']],
-    ['full site without accounts', true, [], false, ['site']],
+    ['site and SQL', false, ['site', 'sql'], true, ['site', 'browser', 'sql']],
+    ['full accounts site', true, [], true, ['site', 'browser', 'sql']],
+    ['full site without accounts', true, [], false, ['site', 'browser']],
     ['SQL without accounts', false, ['sql'], false, []],
     ['empty partial scope', false, [], true, []],
   ]) {
     test(label, () => {
       const siteGate = job('checks').match(/^ {6}RUN_SITE: \$\{\{ (.+) \}\}$/mu)?.[1]
+      const browserGate = job('browser').match(/^ {6}RUN_SITE: \$\{\{ (.+) \}\}$/mu)?.[1]
       const sqlGate = job('sql').match(/^ {6}RUN_SQL: \$\{\{ (.+) \}\}$/mu)?.[1]
       assert.ok(siteGate, 'site has a scope condition')
+      assert.ok(browserGate, 'browser has a scope condition')
       assert.ok(sqlGate, 'SQL has a capability and scope condition')
       const context = {
         inputs: { full, segments: JSON.stringify(segments) },
@@ -122,6 +124,7 @@ describe('scope selects the site and SQL work independently', () => {
       }
       const selected = []
       if (runInNewContext(siteGate, context)) selected.push('site')
+      if (runInNewContext(browserGate, context)) selected.push('browser')
       if (runInNewContext(sqlGate.replace('outputs.has-accounts', "outputs['has-accounts']"), context)) {
         selected.push('sql')
       }
@@ -132,8 +135,8 @@ describe('scope selects the site and SQL work independently', () => {
 
 const stageGates = [
   ['Build', () => step('checks', 'Build'), "env.RUN_SITE == 'true'"],
-  ['Chromium', () => step('checks', 'Install Chromium'), "env.RUN_SITE == 'true'"],
-  ['browser', () => step('checks', browserStep), "env.RUN_SITE == 'true' && steps.chromium.outcome == 'success'"],
+  ['Chromium for share cards', () => step('checks', 'Install Chromium'),
+    "env.RUN_SITE == 'true' && needs.config.outputs.has-catalog == 'true'"],
   // Site issue 96: a catalog site's importer tests run with the site segment, only where the package exists.
   ['importer', () => step('checks', importerStep),
     "${{ !cancelled() && env.RUN_SITE == 'true' && steps.setup-node.outcome == 'success' && hashFiles('importer/package.json') != '' }}"],
@@ -161,8 +164,10 @@ for (const [name, expression] of [
 ]) {
   test('Build wires ' + name + ' to the expected source', () => {
     const prefix = '          ' + name + ': '
-    const binding = step('checks', 'Build').split('\n').find((line) => line.startsWith(prefix))
-    assert.equal(binding, prefix + '${{ ' + expression + ' }}')
+    for (const id of ['checks', 'browser']) {
+      const binding = step(id, 'Build').split('\n').find((line) => line.startsWith(prefix))
+      assert.equal(binding, prefix + '${{ ' + expression + ' }}', id)
+    }
   })
 }
 
@@ -173,13 +178,28 @@ describe('config controls the site layout', () => {
     assert.doesNotMatch(workflow(), /inputs\.has-api/u)
   })
 
-  test('browser runs from the same build after core checks and Chromium succeed', () => {
-    const checks = job('checks')
-    const positions = ['Install Chromium', 'Build', siteStep, browserStep]
-      .map((name) => checks.indexOf(`      - name: ${name}\n`))
+  test('browser shards each install and build before running Playwright', () => {
+    const browser = job('browser')
+    assert.match(browser, /^ {4}name: 'Test: browser'$/mu)
+    assert.match(browser, /^ {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}shard: \[1, 2\]$/mu)
+    assert.match(browser, /^ {4}timeout-minutes: (?:2[0-9]|[3-9][0-9])$/mu)
+    assert.doesNotMatch(job('checks'), /test:e2e/u)
+    assert.match(job('checks'), /^ {4}name: Site build and checks$/mu)
+    const positions = ['Set up Node', 'npm install policy', 'Install', 'Install api', 'Install Chromium', 'Build', browserStep]
+      .map((name) => browser.indexOf(`      - name: ${name}\n`))
     assert.ok(positions.every((index) => index >= 0))
     assert.deepEqual([...positions].sort((a, b) => a - b), positions)
-    assert.match(step('checks', browserStep), /run: npm run test:e2e/u)
+    assert.match(step('browser', 'Install Chromium'), /run: npx playwright install --with-deps chromium/u)
+    assert.match(step('browser', browserStep), /SHARD: \$\{\{ matrix\.shard \}\}/u)
+    assert.match(step('browser', browserStep), /run: npm run test:e2e -- --shard="\$SHARD\/2"$/mu)
+  })
+
+  test('out-of-scope browser shards succeed with every step skipped', () => {
+    const browser = job('browser')
+    assert.doesNotMatch(browser, /^ {4}if:/mu)
+    const steps = browser.split(/^ {6}- /mu).slice(1)
+    assert.ok(steps.length > 0)
+    for (const source of steps) assert.match(source, /^ {8}if: env\.RUN_SITE == 'true'$/mu)
   })
 
   test('root and browser tests receive the fixture token only for cloudflare', () => {
@@ -187,7 +207,7 @@ describe('config controls the site layout', () => {
     assert.match(step('checks', siteStep),
       /ANALYTICS_TEST_TOKEN: \$\{\{ needs\.config\.outputs\.analytics == 'cloudflare' && inputs\.analytics-test-token \|\| '' \}\}/u)
     assert.match(step('checks', siteStep), /VITE_CLOUDFLARE_ANALYTICS_TOKEN="\$ANALYTICS_TEST_TOKEN" npm test/u)
-    assert.match(step('checks', browserStep),
+    assert.match(step('browser', browserStep),
       /VITE_CLOUDFLARE_ANALYTICS_TOKEN: \$\{\{ needs\.config\.outputs\.analytics == 'cloudflare' && inputs\.analytics-test-token \|\| '' \}\}/u)
   })
 
@@ -209,7 +229,7 @@ describe('config controls the site layout', () => {
     assert.deepEqual(inputs.match(/^ {6}[a-z-]+:/gmu)?.map((line) => line.trim()), [
       'node-version-file:', 'analytics-test-token:', 'bicep-file:', 'full:', 'segments:',
     ])
-    for (const id of ['checks', 'sql', 'repo', 'infra']) {
+    for (const id of ['checks', 'browser', 'sql', 'repo', 'infra']) {
       assert.match(job(id), /node-version-file: \$\{\{ inputs\.node-version-file \}\}/u)
     }
   })
@@ -467,7 +487,7 @@ describe('the repo job fails on template drift', () => {
   })
 })
 
-function runBudget(path, symlink = false, analytics = 'none') {
+function runBuild(path, { symlink = false, analytics = 'none', id = 'checks' } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'ciwf-assets-')))
   folders.push(base)
   const folder = join(base, 'checkout')
@@ -478,7 +498,7 @@ function runBudget(path, symlink = false, analytics = 'none') {
   writeFileSync(join(folder, 'scripts/check-assets.mjs'), 'console.log(JSON.stringify(process.argv.slice(2)))\n')
   const npm = join(base, 'npm')
   writeFileSync(npm, '#!/bin/sh\n[ "$*" = "run build" ] || exit 2\nprintf "%s\\n" "${VITE_CLOUDFLARE_ANALYTICS_TOKEN-unset}" > "$BUILD_TOKEN_LOG"\n', { mode: 0o700 })
-  const script = stepScript(workflowPath, 'checks', 'Build')
+  const script = stepScript(workflowPath, id, 'Build')
   const result = spawnSync('bash', ['-e', '-c', script], {
     cwd: folder, encoding: 'utf8', env: {
       PATH: `${base}:${process.env.PATH}`, APP_LOCATION: path, ANALYTICS: analytics,
@@ -490,16 +510,19 @@ function runBudget(path, symlink = false, analytics = 'none') {
 }
 
 for (const [analytics, token] of [['none', 'unset'], ['cloudflare', 'fixture']]) {
-  test(`Build exposes the expected token in ${analytics} mode`, () => {
-    const result = runBudget('out', false, analytics)
-    assert.equal(result.status, 0, result.stderr)
-    assert.equal(result.buildToken, token)
-  })
+  for (const id of ['checks', 'browser']) {
+    test(`${id} builds with the expected token in ${analytics} mode`, () => {
+      const result = runBuild('out', { analytics, id })
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.buildToken, token)
+      if (id === 'browser') assert.equal(result.stdout, '')
+    })
+  }
 }
 
 for (const path of ['out', 'build/client', '-assets', 'built assets']) {
   test(`the asset checker receives an absolute single argument for ${path}`, () => {
-    const result = runBudget(path)
+    const result = runBuild(path)
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), [join(result.folder, path)])
   })
@@ -507,7 +530,7 @@ for (const path of ['out', 'build/client', '-assets', 'built assets']) {
 
 for (const path of ['../outside', '../checkout-sibling/outside', 'linked']) {
   test(`the asset checker refuses a checkout escape through ${path}`, () => {
-    const result = runBudget(path, path === 'linked')
+    const result = runBuild(path, { symlink: path === 'linked' })
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /outside.*checkout/iu)
     assert.equal(result.stdout, '')

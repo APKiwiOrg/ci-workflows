@@ -233,13 +233,19 @@ action needs a second commit to update the pin in `site-ci.yml`.
 | `sql` | SQL and blob integration tests when the site has accounts |
 | `infra` | Bicep template, params and infrastructure policy |
 
-Full runs also audit dependencies. Site build and checks handles the build, site, browser, importer
-and audit steps with one install per required package and one frontend build. Chromium installs before
-that build because a catalog site's build draws share cards with it. Playwright reuses the browser and the
-build in the same workspace after the core checks pass. The parallel `Test: sql` job depends only on config
-and has its own 20-minute timeout so integration tests have time to finish independently of the site
-build and browser tests. When the site lacks accounts or a partial run omits the `sql` segment,
-every step is skipped and the job succeeds. This gives `ci-finish` a successful job to count on full runs.
+Full runs also audit dependencies. Site build and checks handles the build, asset budget, site tests,
+importer tests and audit with one install per required package and one frontend build. It installs
+Chromium for catalog builds and tests that draw share cards.
+
+Two parallel `Test: browser` shards each install dependencies and Chromium, build the site and run
+their share of Playwright tests. Playwright accepts a shard with no assigned tests and still fails
+if the entire suite is empty. Either shard can finish when the other fails. When a partial run
+omits the `site` segment, every step in both shards is skipped and both jobs succeed.
+
+The parallel `Test: sql` job depends only on config and has its own 20-minute timeout. When the site
+lacks accounts or a partial run omits the `sql` segment, every step is skipped and the job succeeds.
+This gives `ci-finish` a successful job to count on full runs.
+
 Config validation runs before any install and the workflow exposes the validated `has-accounts` output
 for the caller's summary. Every checkout drops its credentials.
 
@@ -269,7 +275,7 @@ any install. The CLI validates the config and appends these `key=value` lines to
 | `has-form` | `true` or `false` | Exposed capability, independent of the api directory |
 | `has-theme` | `true` or `false` | Run the theme check only when true |
 | `has-accounts` | `true` or `false` | Run the SQL integration job only when true |
-| `has-catalog` | `true` or `false` when supplied | Capture a catalog snapshot and install Chromium before the deploy build only when true |
+| `has-catalog` | `true` or `false` when supplied | Install Chromium for site checks and deploy, and capture a snapshot for deploy |
 | `analytics` | `cloudflare` or `none` | Pass a build token only for cloudflare |
 | `infra-params` | Compact JSON array such as `["infra/params/site.bicepparam"]` | Compile every params file |
 
@@ -709,7 +715,7 @@ see private organisation variables, so it stays on the hosted image.
 
 | Workflow | Job | Variable |
 | --- | --- | --- |
-| `site-ci` | Site build and checks | `CI_RUNNER_BUILD` |
+| `site-ci` | Site build and checks, Test: browser | `CI_RUNNER_BUILD` |
 | `site-ci` | Test: sql | `CI_RUNNER_DATABASE` |
 | `site-ci` | Test: repo, Test: secrets, Test: infra | `CI_RUNNER_LIGHT` |
 | `site-deploy` | Build site | `CI_RUNNER_BUILD` |
