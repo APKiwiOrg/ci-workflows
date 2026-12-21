@@ -241,6 +241,13 @@ class RowsTests(unittest.TestCase):
     def test_reusable_workflow_job_uses_the_called_name(self):
         self.assertEqual(self.rows([job("Checks / Build")]), [("Build", "Passed", 52, "")])
 
+    def test_reusable_browser_shards_show_their_own_stage_results(self):
+        jobs = [job("ci / Test: browser (1)"), job("ci / Test: browser (2)", "failure")]
+        self.assertEqual(self.rows(jobs), [
+            ("Test: browser (1)", "Passed", 52, ""),
+            ("Test: browser (2)", "Failed", 52, ""),
+        ])
+
     def test_job_with_stage_named_steps_gives_one_row_per_step(self):
         steps = [step("Set up job"), step("Build"), step("Test: unit", "failure"), step("Post checkout")]
         self.assertEqual(self.rows([job("pipeline", "failure", steps=steps)]),

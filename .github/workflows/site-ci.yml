@@ -1,9 +1,5 @@
 name: site-ci
 
-# The caller supplies scope and owns the final verdict. Config validates capabilities before any product
-# work. Site, browser and audit share a workspace. The accounts integration job runs in parallel.
-# Inputs reach scripts only through env, never by expression interpolation into a run line.
-
 on:
   workflow_call:
     inputs:
@@ -48,7 +44,7 @@ jobs:
     needs: config
     name: Site build and checks
     runs-on: ${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 12
     permissions:
       contents: read
     env:
@@ -84,9 +80,9 @@ jobs:
             npm ci --prefix api
           fi
 
+      # Catalog builds and card tests use Chromium to draw share cards.
       - name: Install Chromium
-        id: chromium
-        if: env.RUN_SITE == 'true'
+        if: env.RUN_SITE == 'true' && needs.config.outputs.has-catalog == 'true'
         run: npx playwright install --with-deps chromium
 
       # Browser fixtures intercept telemetry locally. Use only the fixture token in CI.
@@ -140,15 +136,7 @@ jobs:
             npm run check:theme
           fi
 
-      - name: 'Test: browser'
-        if: env.RUN_SITE == 'true' && steps.chromium.outcome == 'success'
-        env:
-          VITE_CLOUDFLARE_ANALYTICS_TOKEN: ${{ needs.config.outputs.analytics == 'cloudflare' && inputs.analytics-test-token || '' }}
-        run: npm run test:e2e
-
-      # A catalog site's importer is its own package with its own lockfile and tests. Its adapter is site code the
-      # weekly import runs, so its tests run with the site segment. The stage follows the browser stage and runs
-      # after an earlier test failure too, so one run reports both.
+      # The catalog importer has its own lockfile and runs even if another test fails.
       - name: 'Test: importer'
         if: ${{ !cancelled() && env.RUN_SITE == 'true' && steps.setup-node.outcome == 'success' && hashFiles('importer/package.json') != '' }}
         run: |
@@ -173,6 +161,73 @@ jobs:
             npm audit --omit=dev --audit-level=high --prefix importer
             npm audit --audit-level=critical --prefix importer
           fi
+
+  # Gate the steps so ci-finish sees successful shards when browser tests are out of scope.
+  browser:
+    name: 'Test: browser'
+    needs: config
+    runs-on: ${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}
+    timeout-minutes: 33
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    permissions:
+      contents: read
+    env:
+      RUN_SITE: ${{ inputs.full || contains(fromJSON(inputs.segments), 'site') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_SITE == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        if: env.RUN_SITE == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ inputs.node-version-file }}
+          cache: npm
+
+      - name: npm install policy
+        if: env.RUN_SITE == 'true'
+        run: node scripts/check-npm-policy.mjs
+
+      - name: Install
+        if: env.RUN_SITE == 'true'
+        run: npm ci
+
+      - name: Install api
+        if: env.RUN_SITE == 'true'
+        run: |
+          if [ -d api ]; then
+            npm ci --prefix api
+          fi
+
+      - name: Install Chromium
+        if: env.RUN_SITE == 'true'
+        run: npx playwright install --with-deps chromium
+
+      # Browser fixtures intercept telemetry locally. Use only the fixture token in CI.
+      - name: Build
+        if: env.RUN_SITE == 'true'
+        env:
+          ANALYTICS: ${{ needs.config.outputs.analytics }}
+          ANALYTICS_TEST_TOKEN: ${{ inputs.analytics-test-token }}
+        run: |
+          if [ "$ANALYTICS" = cloudflare ]; then
+            export VITE_CLOUDFLARE_ANALYTICS_TOKEN="$ANALYTICS_TEST_TOKEN"
+          else
+            unset VITE_CLOUDFLARE_ANALYTICS_TOKEN
+          fi
+          npm run build
+
+      - name: Run Playwright
+        if: env.RUN_SITE == 'true'
+        env:
+          SHARD: ${{ matrix.shard }}
+          VITE_CLOUDFLARE_ANALYTICS_TOKEN: ${{ needs.config.outputs.analytics == 'cloudflare' && inputs.analytics-test-token || '' }}
+        run: npm run test:e2e -- --shard="$SHARD/2"
 
   # Gate the steps so ci-finish sees a successful job when SQL is out of scope.
   sql:
