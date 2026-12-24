@@ -25,6 +25,8 @@ permissions: {}
 jobs:
   refresh:
     name: Refresh the catalog
+    # Tested here as well as in the script, since a runner that starts only to skip is a billed minute.
+    if: inputs.enabled && inputs.site-origin != ''
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -44,6 +46,17 @@ jobs:
             exit 0
           fi
 
+          skip() {
+            echo "::notice::Catalog refresh skipped. $1"
+            exit 0
+          }
+          # A when-changed run repeats through the day, so what it cannot read or start waits for the unconditional run to report.
+          refuse() {
+            if [ "$WHEN_CHANGED" = "true" ]; then skip "$1"; fi
+            echo "::error::$1" >&2
+            exit "$2"
+          }
+
           if ! snapshot_origin=$(node --input-type=module -e '
             const input = process.env.SITE_ORIGIN ?? ""
             const url = URL.parse(input)
@@ -52,20 +65,9 @@ jobs:
             if (url?.protocol !== "https:" || url.origin !== writtenOrigin) process.exit(1)
             console.log(url.origin)
           '); then
-            echo "::error::SITE_ORIGIN must be the site's https origin as the browser shows it. Use the scheme, host and any port shown." >&2
-            exit 1
+            refuse "SITE_ORIGIN must be the site's https origin as the browser shows it. Use the scheme, host and any port shown." 1
           fi
 
-          skip() {
-            echo "::notice::Catalog refresh skipped. $1"
-            exit 0
-          }
-          # A when-changed run repeats through the day, so what it cannot read waits for the unconditional run to report.
-          refuse() {
-            if [ "$WHEN_CHANGED" = "true" ]; then skip "$1"; fi
-            echo "::error::$1" >&2
-            exit "$2"
-          }
           read_snapshot() {
             curl --disable --silent --show-error --max-time "$2" --globoff \
               --output "$3" --write-out '%{http_code}' -- "$snapshot_origin$1"
@@ -119,7 +121,8 @@ jobs:
           # SHA inside deploy-main and skips the refresh if another run moved it.
           deploys=$(gh api --method GET "repos/$GH_REPO/actions/workflows/deploy.yml/runs" -f per_page=100 --jq '
             [.workflow_runs[] | select(.conclusion != "skipped" and .conclusion != "cancelled")]
-            | (map(select(.status != "completed")) | length | tostring) + " " + (.[0].conclusion // "none")')
+            | (map(select(.status != "completed")) | length | tostring) + " " + (.[0].conclusion // "none")') ||
+            refuse "The deploy runs could not be listed." "$?"
           if [ "${deploys%% *}" != "0" ]; then
             skip "A deployment is active."
           fi
@@ -130,4 +133,5 @@ jobs:
               *) skip "The last deployment did not pass." ;;
             esac
           fi
-          gh workflow run deploy.yml --ref main -f sha="$live_sha" -f refresh=true
+          gh workflow run deploy.yml --ref main -f sha="$live_sha" -f refresh=true ||
+            refuse "The deploy could not be started." "$?"

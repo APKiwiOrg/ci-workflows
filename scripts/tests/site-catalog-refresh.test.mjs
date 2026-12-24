@@ -26,7 +26,8 @@ function runRefresh(env = {}) {
   const script = [
     'curl() {',
     '  printf "%s\\n" "$@" >&2',
-    '  local output= format=',
+    '  local output= format= body=$TEST_SNAPSHOT',
+    '  if [[ "${!#}" = */api/catalog/snapshot ]]; then body=$TEST_LIVE_SNAPSHOT; fi',
     '  while [ "$#" -gt 0 ]; do',
     '    case "$1" in',
     '      --output) output=$2; shift ;;',
@@ -34,7 +35,7 @@ function runRefresh(env = {}) {
     '    esac',
     '    shift',
     '  done',
-    '  if [ -n "$output" ]; then printf "%s\\n" "$TEST_SNAPSHOT" > "$output"; else printf "%s\\n" "$TEST_SNAPSHOT"; fi',
+    '  if [ -n "$output" ]; then printf "%s\\n" "$body" > "$output"; else printf "%s\\n" "$body"; fi',
     '  if [ "$format" = "%{http_code}" ]; then printf "%s" "$TEST_HTTP_STATUS"; fi',
     '  if [ -n "$TEST_DEPLOY_DURING_FETCH" ]; then : > "$TEST_DEPLOY_DURING_FETCH"; fi',
     '  return "$TEST_CURL_EXIT"',
@@ -55,6 +56,7 @@ function runRefresh(env = {}) {
     '    done',
     "    jq --arg status \"$filter_status\" '.workflow_runs |= map(select($status == \"\" or .status == $status))' <<< \"$page\" | jq -r \"$query\"",
     '  else',
+    '    if [ "$TEST_DISPATCH_EXIT" != 0 ]; then return "$TEST_DISPATCH_EXIT"; fi',
     '    printf "%s\\n" "$@"',
     '  fi',
     '}',
@@ -64,9 +66,9 @@ function runRefresh(env = {}) {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
     env: {
       PATH: process.env.PATH, ENABLED: 'true', SITE_ORIGIN: origin,
-      WHEN_CHANGED: 'false', GH_REPO: repository, TEST_DEPLOY_DURING_FETCH: '', TEST_LIST_EXIT: '0',
+      WHEN_CHANGED: 'false', GH_REPO: repository, TEST_DEPLOY_DURING_FETCH: '', TEST_LIST_EXIT: '0', TEST_DISPATCH_EXIT: '0',
       TEST_DEPLOY_RUNS: runsPage('completed'), TEST_RUNS_AFTER_FETCH: runsPage('pending'),
-      TEST_SNAPSHOT: JSON.stringify(snapshot), TEST_CURL_EXIT: '0', TEST_HTTP_STATUS: '200', ...env,
+      TEST_SNAPSHOT: JSON.stringify(snapshot), TEST_LIVE_SNAPSHOT: '', TEST_CURL_EXIT: '0', TEST_HTTP_STATUS: '200', ...env,
     },
   })
   const requests = result.output[3].split('@@\n').slice(0, -1).map((request) => request.trim().split('\n'))
@@ -82,6 +84,7 @@ test('the reusable workflow passes inputs and caller credentials through env wit
   assert.match(workflow, /^ {6}enabled:\n(?: {8}.+\n)* {8}type: boolean$/mu)
   assert.match(workflow, /^ {6}site-origin:\n(?: {8}.+\n)* {8}type: string$/mu)
   assert.match(workflow, /^ {6}when-changed:\n(?: {8}.+\n)* {8}default: false\n {8}type: boolean$/mu)
+  assert.match(job, /^ {4}if: inputs\.enabled && inputs\.site-origin != ''$/mu)
   assert.match(job, /^ {4}runs-on: ubuntu-26\.04$/mu)
   assert.match(job, /^ {4}timeout-minutes: [1-9]\d*$/mu)
   assert.match(job, /^ {4}permissions:\n {6}actions: write$/mu)
@@ -171,11 +174,23 @@ test('skips without dispatching when a deploy becomes pending during the snapsho
   assert.match(result.stdout, /^::notice::[^\n]+\n$/u)
 })
 
-test('a failed active-deploy lookup prevents a dispatch', () => {
-  const result = runRefresh({ TEST_LIST_EXIT: '7' })
-  assert.equal(result.status, 7)
-  assert.equal(result.stdout, '')
-})
+for (const [label, env, status] of [
+  ['the deploy runs cannot be listed', { TEST_LIST_EXIT: '7' }, 7],
+  ['the deploy cannot be started', { TEST_DISPATCH_EXIT: '4' }, 4],
+  ['SITE_ORIGIN holds a path', { SITE_ORIGIN: 'https://example.test/catalog' }, 1],
+]) {
+  test('only an unconditional run fails when ' + label, () => {
+    const unconditional = runRefresh(env)
+    assert.equal(unconditional.status, status)
+    assert.equal(unconditional.stdout, '')
+    assert.match(unconditional.stderr, /^::error::[^\n]+$/mu)
+
+    const changed = { ...snapshot, snapshot: { brands: [] } }
+    const repeated = runRefresh({ ...env, WHEN_CHANGED: 'true', TEST_SNAPSHOT: JSON.stringify(changed), TEST_LIVE_SNAPSHOT: '{"brands":[{"hash":"b","series":[]}]}' })
+    assert.equal(repeated.status, 0, repeated.stderr)
+    assert.match(repeated.stdout, /^::notice::[^\n]+\n$/u)
+  })
+}
 
 for (const [label, deployedSha] of [
   ['short', sha.slice(0, 7)],

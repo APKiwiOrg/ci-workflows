@@ -606,7 +606,7 @@ gh workflow run maintenance.yml --ref main
 ## site-catalog-refresh
 
 Refreshes the static catalog using the source commit already deployed, every night and soon after an edit. The job
-skips with a notice when `enabled` is false or `site-origin` is empty.
+is skipped, and starts no runner, while `enabled` is false or `site-origin` is empty.
 
 Set `site-origin` to the site's bare credential-free https origin as shown in the browser.
 Host and scheme letter case can vary, and a trailing slash is optional. Include the port only
@@ -625,10 +625,12 @@ schedule too frequent to redeploy every time. Such a run passes with a notice an
 - the last deploy reused the published snapshot because it could not use the live one. A release that cannot read
   the live catalog would otherwise redeploy on every run and change nothing
 - the newest finished deploy did not pass, so a failing deploy is not repeated through the day
+- `site-origin` is not valid, GitHub cannot list the deploy runs or GitHub refuses to start the deploy
 
-Keep an unconditional run each night beside it. That run refreshes what the brands do not show, retries the last two
-cases and fails when the published snapshot cannot be read. A when-changed run gives its two reads 15 and 25 seconds,
-so the job stays inside one billed minute. The snapshot route allows 12 reads an hour from one address.
+Keep an unconditional run each night beside it. That run refreshes what the brands do not show, retries a deploy that
+did not pass or reused the published snapshot, and fails on any other fault it meets. A when-changed run gives its two
+reads 15 and 25 seconds, so the job stays inside one billed minute. The snapshot route allows 12 reads an hour from one
+address.
 
 Immediately before dispatch, the job reads the caller's newest 100 `deploy.yml` runs in one request.
 If any run's status differs from `completed`, the job skips with a notice. Otherwise it dispatches
