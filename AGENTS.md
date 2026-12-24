@@ -32,7 +32,8 @@ This file holds the rules for changing them.
 - `site-live-throttle-check.yml` callers are the site repositories on the template enquiry api.
 - `osv-scan.yml` callers are every site repository on APKiwiOrg/site-template, the same list as `site-ci.yml`.
 - `site-maintenance.yml` callers are the site repositories on APKiwiOrg/site-template with the `accounts` profile.
-- `site-catalog-import.yml` callers are the site repositories on APKiwiOrg/site-template with the `catalog` profile.
+- `site-catalog-import.yml` and `site-catalog-refresh.yml` callers are the site repositories on APKiwiOrg/site-template
+  with the `catalog` profile.
 
 ## Code comments
 

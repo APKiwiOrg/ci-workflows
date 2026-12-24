@@ -605,16 +605,32 @@ gh workflow run maintenance.yml --ref main
 
 ## site-catalog-refresh
 
-Refreshes the static catalog nightly using the source commit already deployed. The job skips with
-a notice when `enabled` is false or `site-origin` is empty.
+Refreshes the static catalog using the source commit already deployed, every night and soon after an edit. The job
+is skipped, and starts no runner, while `enabled` is false or `site-origin` is empty.
 
 Set `site-origin` to the site's bare credential-free https origin as shown in the browser.
 Host and scheme letter case can vary, and a trailing slash is optional. Include the port only
 when the browser shows it. Any path beyond `/`, a query or a fragment fails validation before a
 request. The job reads
-`/_catalog/snapshot.json` and validates the published `deployedSha`. Both snapshot reads require HTTP
-200 from the configured origin, refuse redirects and time out after 30 seconds. A failed fetch or
+`/_catalog/snapshot.json` and validates the published `deployedSha`. That read and the deploy guard's own require
+HTTP 200 from the configured origin, refuse redirects and time out after 30 seconds. A failed fetch or
 a SHA other than exactly 40 lowercase hexadecimal characters fails the run.
+
+With `when-changed: true` the job also reads `/api/catalog/snapshot` and refreshes only when its `brands` differ from
+the published ones. `generatedAt` always differs, so it is not compared. The input is off by default and suits a
+schedule too frequent to redeploy every time. Such a run passes with a notice and dispatches nothing when:
+
+- the brands are equal
+- either snapshot cannot be read or is not valid, so an outage sends no email on every run
+- the last deploy reused the published snapshot because it could not use the live one. A release that cannot read
+  the live catalog would otherwise redeploy on every run and change nothing
+- the newest finished deploy did not pass, so a failing deploy is not repeated through the day
+- `site-origin` is not valid, GitHub cannot list the deploy runs or GitHub refuses to start the deploy
+
+Keep an unconditional run each night beside it. That run refreshes what the brands do not show, retries a deploy that
+did not pass or reused the published snapshot, and fails on any other fault it meets. A when-changed run gives its two
+reads 15 and 25 seconds, so the job stays inside one billed minute. The snapshot route allows 12 reads an hour from one
+address.
 
 Immediately before dispatch, the job reads the caller's newest 100 `deploy.yml` runs in one request.
 If any run's status differs from `completed`, the job skips with a notice. Otherwise it dispatches
@@ -628,13 +644,17 @@ and rechecks the live SHA inside `deploy-main`, so the refresh keeps the deploye
 A displaced CI deploy can wait until the next push.
 
 A catalog site adds this caller as `.github/workflows/catalog-refresh.yml`, pinned to a commit of this
-repository. The schedule lands early in the morning in New Zealand:
+repository. The first schedule lands early in the morning in New Zealand and runs unconditionally, as a manual run
+does. The second runs every half hour of the New Zealand day and refreshes only a changed catalog. Its minutes avoid the
+start of the hour, when GitHub delays schedules most:
 
 ```yaml
 name: Catalog refresh
 on:
   schedule:
     - cron: '23 14 * * *'
+    - cron: '7,37 7-22 * * *'
+      timezone: Pacific/Auckland
   workflow_dispatch:
 permissions: { actions: write, contents: read }
 concurrency:
@@ -646,6 +666,7 @@ jobs:
     with:
       enabled: ${{ vars.AZURE_ENABLED == 'true' }}
       site-origin: ${{ vars.SITE_ORIGIN }}
+      when-changed: ${{ github.event_name == 'schedule' && github.event.schedule != '23 14 * * *' }}
 ```
 
 Run it by hand from a site:
