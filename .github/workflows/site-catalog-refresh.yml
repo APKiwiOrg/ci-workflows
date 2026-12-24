@@ -14,6 +14,11 @@ on:
         required: false
         default: ''
         type: string
+      when-changed:
+        description: Refresh only when the live catalog differs from the published one. For runs too frequent to redeploy every time
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -29,6 +34,7 @@ jobs:
         env:
           ENABLED: ${{ inputs.enabled }}
           SITE_ORIGIN: ${{ inputs.site-origin }}
+          WHEN_CHANGED: ${{ inputs.when-changed }}
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -50,13 +56,31 @@ jobs:
             exit 1
           fi
 
-          snapshot_file=$(mktemp)
-          trap 'rm -f "$snapshot_file"' EXIT
-          status=$(curl --disable --silent --show-error --max-time 30 --globoff \
-            --output "$snapshot_file" --write-out '%{http_code}' -- "$snapshot_origin/_catalog/snapshot.json")
+          skip() {
+            echo "::notice::Catalog refresh skipped. $1"
+            exit 0
+          }
+          # A when-changed run repeats through the day, so what it cannot read waits for the unconditional run to report.
+          refuse() {
+            if [ "$WHEN_CHANGED" = "true" ]; then skip "$1"; fi
+            echo "::error::$1" >&2
+            exit "$2"
+          }
+          read_snapshot() {
+            curl --disable --silent --show-error --max-time "$2" --globoff \
+              --output "$3" --write-out '%{http_code}' -- "$snapshot_origin$1"
+          }
+
+          # Both reads of a when-changed run fit inside one billed minute.
+          published_seconds=30
+          if [ "$WHEN_CHANGED" = "true" ]; then published_seconds=15; fi
+          published=$(mktemp)
+          live=$(mktemp)
+          trap 'rm -f "$published" "$live"' EXIT
+          status=$(read_snapshot /_catalog/snapshot.json "$published_seconds" "$published") ||
+            refuse "The published catalog snapshot could not be read." "$?"
           if [ "$status" != "200" ]; then
-            echo "::error::Catalog snapshot request returned HTTP $status. Expected HTTP 200 from SITE_ORIGIN." >&2
-            exit 1
+            refuse "Catalog snapshot request returned HTTP $status. Expected HTTP 200 from SITE_ORIGIN." 1
           fi
 
           # Validate the decoded string before command substitution can strip trailing newlines.
@@ -64,19 +88,46 @@ jobs:
             select(length == 1)
             | .[0].deployedSha
             | select(type == "string" and test("\\A[a-f0-9]{40}\\z"))
-          ' "$snapshot_file"); then
-            echo "::error::Catalog refresh requires a published snapshot with a full lowercase deployedSha." >&2
-            exit 1
+          ' "$published"); then
+            refuse "Catalog refresh requires a published snapshot with a full lowercase deployedSha." 1
+          fi
+
+          if [ "$WHEN_CHANGED" = "true" ]; then
+            status=$(read_snapshot /api/catalog/snapshot 25 "$live") || skip "The live catalog snapshot could not be read."
+            if [ "$status" != "200" ]; then skip "The live catalog snapshot returned HTTP $status."; fi
+            # The build writes the live snapshot as it read it, so equal brands mean an equal site. generatedAt always differs.
+            if ! verdict=$(jq -ers --slurpfile published "$published" '
+              select(length == 1)
+              | .[0].brands
+              | select(type == "array" and all(.[]; type == "object" and (.hash | type == "string") and (.series | type == "array")))
+              | if . == $published[0].snapshot.brands then "unchanged"
+                elif $published[0].source == "published" then "refused"
+                else "changed" end
+            ' "$live"); then
+              skip "The live catalog snapshot is not valid."
+            fi
+            if [ "$verdict" = "unchanged" ]; then skip "The live catalog matches the published one."; fi
+            # Such a deploy passes without the edit, so repeating it would redeploy every time and change nothing.
+            if [ "$verdict" = "refused" ]; then
+              skip "The last deploy could not use the live catalog and reused the published one."
+            fi
           fi
 
           # Every deploy.yml run shares deploy-main, so the newest run normally waits behind an
           # active deploy. The 100-run page leaves room for cancellations and startup failures.
           # One API round trip remains between lookup and dispatch. The guard rechecks the live
           # SHA inside deploy-main and skips the refresh if another run moved it.
-          active_deploys=$(gh api --method GET "repos/$GH_REPO/actions/workflows/deploy.yml/runs" \
-            -f per_page=100 --jq '[.workflow_runs[] | select(.status != "completed")] | length')
-          if [ "$active_deploys" != "0" ]; then
-            echo "::notice::Catalog refresh skipped because a deployment is active."
-            exit 0
+          deploys=$(gh api --method GET "repos/$GH_REPO/actions/workflows/deploy.yml/runs" -f per_page=100 --jq '
+            [.workflow_runs[] | select(.conclusion != "skipped" and .conclusion != "cancelled")]
+            | (map(select(.status != "completed")) | length | tostring) + " " + (.[0].conclusion // "none")')
+          if [ "${deploys%% *}" != "0" ]; then
+            skip "A deployment is active."
+          fi
+          # A deploy that failed could fail again on every run, so the unconditional run retries it.
+          if [ "$WHEN_CHANGED" = "true" ]; then
+            case "${deploys#* }" in
+              success | none) ;;
+              *) skip "The last deployment did not pass." ;;
+            esac
           fi
           gh workflow run deploy.yml --ref main -f sha="$live_sha" -f refresh=true

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { jobBlock, stepBlock, stepScript } from './workflow-steps.mjs'
 
 const workflowPath = fileURLToPath(new URL('../../.github/workflows/site-catalog-refresh.yml', import.meta.url))
@@ -15,7 +17,7 @@ const sha = '1234567890abcdef1234567890abcdef12345678'
 const snapshot = { source: 'live', deployedSha: sha, snapshot: {} }
 
 function runsPage(...statuses) {
-  return JSON.stringify({ workflow_runs: statuses.map((status) => ({ status })) })
+  return JSON.stringify({ workflow_runs: statuses.map((status) => ({ status, conclusion: status === 'completed' ? 'success' : null })) })
 }
 
 // Use the real jq and workflow script. Only network commands are replaced.
@@ -62,7 +64,7 @@ function runRefresh(env = {}) {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
     env: {
       PATH: process.env.PATH, ENABLED: 'true', SITE_ORIGIN: origin,
-      GH_REPO: repository, TEST_DEPLOY_DURING_FETCH: '', TEST_LIST_EXIT: '0',
+      WHEN_CHANGED: 'false', GH_REPO: repository, TEST_DEPLOY_DURING_FETCH: '', TEST_LIST_EXIT: '0',
       TEST_DEPLOY_RUNS: runsPage('completed'), TEST_RUNS_AFTER_FETCH: runsPage('pending'),
       TEST_SNAPSHOT: JSON.stringify(snapshot), TEST_CURL_EXIT: '0', TEST_HTTP_STATUS: '200', ...env,
     },
@@ -79,12 +81,14 @@ test('the reusable workflow passes inputs and caller credentials through env wit
   assert.match(workflow, /^on:\n {2}workflow_call:\n {4}inputs:/mu)
   assert.match(workflow, /^ {6}enabled:\n(?: {8}.+\n)* {8}type: boolean$/mu)
   assert.match(workflow, /^ {6}site-origin:\n(?: {8}.+\n)* {8}type: string$/mu)
+  assert.match(workflow, /^ {6}when-changed:\n(?: {8}.+\n)* {8}default: false\n {8}type: boolean$/mu)
   assert.match(job, /^ {4}runs-on: ubuntu-26\.04$/mu)
   assert.match(job, /^ {4}timeout-minutes: [1-9]\d*$/mu)
   assert.match(job, /^ {4}permissions:\n {6}actions: write$/mu)
   assert.doesNotMatch(job, /actions\/checkout|secrets\./u)
   assert.match(step, /^ {10}ENABLED: \$\{\{ inputs\.enabled \}\}$/mu)
   assert.match(step, /^ {10}SITE_ORIGIN: \$\{\{ inputs\.site-origin \}\}$/mu)
+  assert.match(step, /^ {10}WHEN_CHANGED: \$\{\{ inputs\.when-changed \}\}$/mu)
   assert.match(step, /^ {10}GH_REPO: \$\{\{ github\.repository \}\}$/mu)
   assert.match(step, /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/mu)
   assert.doesNotMatch(stepScript(workflowPath, 'refresh', stepName), /\$\{\{/u)
@@ -221,3 +225,74 @@ for (const [value, expectedOrigin] of [
     assert.ok(!curlArgs.includes('-L'))
   })
 }
+
+const figure = { id: 'f1', slug: 'little-comet', name: 'Little Comet', number: 1, kind: 'regular', notes: null, photo: null }
+const catalog = (...figures) => ({
+  format: 1, generatedAt: '2026-01-01T00:00:00.000Z',
+  brands: [{ id: 'b1', slug: 'toys', name: 'Toys', hash: 'b', series: [{ id: 's1', slug: 'sky', name: 'Sky', hash: 's', figures }] }],
+})
+const second = { ...figure, id: 'f2', slug: 'bright-star', name: 'Bright Star' }
+const published = { source: 'live', deployedSha: sha, snapshot: catalog(figure, second) }
+const later = (value) => ({ ...value, generatedAt: '2026-01-02T00:00:00.000Z' })
+const dispatched = 'workflow\nrun\ndeploy.yml\n--ref\nmain\n-f\nsha=' + sha + '\n-f\nrefresh=true\n'
+
+// The workflow's own script and the real curl read both snapshots over http. Only the site's address and gh are replaced.
+async function runAgainstSite(t, files, { whenChanged = true, runs = [{ status: 'completed', conclusion: 'success' }], liveStatus = 200 } = {}) {
+  const reads = []
+  const server = createServer((request, response) => {
+    reads.push(request.url)
+    const body = files[request.url]
+    response.writeHead(body === undefined ? 404 : request.url.startsWith('/api/') ? liveStatus : 200, { 'Content-Type': 'application/json' })
+    response.end(typeof body === 'string' ? body : JSON.stringify(body ?? { code: 'missing' }))
+  })
+  await new Promise((ready) => { server.listen(0, '127.0.0.1', ready) })
+  t.after(() => { server.close() })
+  const script = [
+    `curl() { local url="\${!#}"; command curl "\${@:1:$#-1}" "http://127.0.0.1:${String(server.address().port)}\${url#${origin}}"; }`,
+    'gh() { if [ "$1" = api ]; then jq -r "${@: -1}" <<< "$TEST_DEPLOY_RUNS"; else printf "%s\\n" "$@"; fi; }',
+    stepScript(workflowPath, 'refresh', stepName),
+  ].join('\n')
+  const { stdout } = await promisify(execFile)('bash', ['-e', '-c', script], { env: {
+    PATH: process.env.PATH, ENABLED: 'true', SITE_ORIGIN: origin, WHEN_CHANGED: String(whenChanged), GH_REPO: repository,
+    TEST_DEPLOY_RUNS: JSON.stringify({ workflow_runs: runs }),
+  } })
+  return { stdout, reads }
+}
+
+const site = (live, wrapper = published) => ({ '/_catalog/snapshot.json': wrapper, '/api/catalog/snapshot': live })
+const nicknamed = later(catalog({ ...figure, name: 'Comet', officialName: figure.name }, second))
+
+for (const [label, live] of [
+  ['a nickname was added', nicknamed],
+  ['an entry was removed', later(catalog(figure))],
+]) {
+  test('a when-changed run dispatches the live SHA when ' + label, async (t) => {
+    const { stdout } = await runAgainstSite(t, site(live))
+    assert.equal(stdout, dispatched)
+  })
+}
+
+for (const [label, files, answers] of [
+  ['only generatedAt differs', site(later(published.snapshot))],
+  ['the live snapshot is not valid', site({ ...nicknamed, brands: [{ name: 'Toys' }] })],
+  ['the live snapshot is cut short', site(JSON.stringify(nicknamed).slice(0, -20))],
+  ['the live snapshot answers 503', site(nicknamed), { liveStatus: 503 }],
+  ['the published snapshot cannot be read', { '/api/catalog/snapshot': nicknamed }],
+  ['the published SHA is short', site(nicknamed, { ...published, deployedSha: sha.slice(0, 7) })],
+  ['the last deploy could not use the live catalog', site(nicknamed, { ...published, source: 'published' })],
+  ['a deploy is active', site(nicknamed), { runs: [{ status: 'queued', conclusion: null }] }],
+  ['the last deploy failed', site(nicknamed), {
+    runs: [{ status: 'completed', conclusion: 'skipped' }, { status: 'completed', conclusion: 'failure' }],
+  }],
+]) {
+  test('a when-changed run passes with a notice and no dispatch when ' + label, async (t) => {
+    const { stdout } = await runAgainstSite(t, files, answers)
+    assert.match(stdout, /^::notice::[^\n]+\n$/u)
+  })
+}
+
+test('an unconditional run dispatches an equal catalog without reading the live one', async (t) => {
+  const { stdout, reads } = await runAgainstSite(t, site(later(published.snapshot)), { whenChanged: false })
+  assert.equal(stdout, dispatched)
+  assert.deepEqual(reads, ['/_catalog/snapshot.json'])
+})
