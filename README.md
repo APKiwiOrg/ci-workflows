@@ -1055,7 +1055,10 @@ installs the npm packages first, and its `package-lock.json` names the Playwrigh
 headed browser or a `channel` needs its own install, since only the headless shell is downloaded.
 
 The download is cached under the Playwright version, the system and the architecture. Nothing checks a cached browser
-against a lockfile, as npm does with a cached package, so a pull request restores the cache and never writes it.
+against a lockfile, as npm does with a cached package, so a pull request restores the cache and never writes it. A push or
+a manual run writes it on any branch, and what keeps that from the default branch is GitHub: a run restores only the
+caches of its own branch, of the default branch and, for a pull request, of its base. So the default branch starts only
+a browser that one of its own runs downloaded, and a branch that writes a bad one harms itself and the pull requests into it.
 
 The system packages that Playwright lists are installed in the background, because apt takes longer than most of
 what a job does before its first test. Apt itself is never cached. When Chromium starts without them, which the action
