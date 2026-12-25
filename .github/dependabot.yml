@@ -7,6 +7,7 @@ updates:
   - package-ecosystem: github-actions
     directories:
       - /
+      - /.github/actions/ci-chromium
       - /.github/actions/ci-finish
       - /.github/actions/ci-scope
       - /.github/actions/ci-secret-scan

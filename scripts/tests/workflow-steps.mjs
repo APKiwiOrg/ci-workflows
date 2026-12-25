@@ -2,6 +2,7 @@
 // run one step's shell with stubs. Node built-ins only, because this repository has no Node toolchain.
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
 
 const indent = (line) => line.length - line.trimStart().length
 const blank = (line) => line.trim() === ''
@@ -37,11 +38,30 @@ export function calledWorkflowPath(workflowPath, jobId) {
   return resolve(dirname(workflowPath), '../..', relative)
 }
 
+// An `if:` for these contexts, with fromJSON failing on a missing value as it does on GitHub.
+const evaluate = (condition, contexts) => runInNewContext(condition.replace(/\.([A-Za-z_]\w*(?:-\w+)+)/gu, "['$1']"), {
+  contains: (list, item) => list.includes(item), fromJSON: JSON.parse, ...contexts,
+})
+
+// Whether a job's `if:` holds.
+export function jobCondition(workflowPath, jobId, contexts) {
+  const [, line, folded] = jobBlock(workflowPath, jobId).match(/^ {4}if: (?:>-\n((?: {6}.+\n)+)|(.+)$)/mu)?.map((part) => part?.trim()) ?? []
+  if (!(line ?? folded)) throw new Error(`job ${jobId} has no condition`)
+  return evaluate(line ?? folded, contexts)
+}
+
 export function stepBlock(workflowPath, jobId, stepName) {
   const lines = jobBlock(workflowPath, jobId).split('\n')
   const start = lines.findIndex((line) => line.trim() === `- name: ${stepName}`)
   if (start < 0) throw new Error(`job ${jobId} has no step ${stepName}`)
   return `${children(lines, start).join('\n')}\n`
+}
+
+// Whether the `if:` of the named step holds.
+export function stepCondition(workflowPath, jobId, stepName, contexts) {
+  const condition = stepBlock(workflowPath, jobId, stepName).match(/^ {8}if: \$\{\{ (.+) \}\}$/mu)?.[1]
+  if (!condition) throw new Error(`step ${stepName} has no condition`)
+  return evaluate(condition, contexts)
 }
 
 // The run: | script of the named step in one job, dedented to column zero.

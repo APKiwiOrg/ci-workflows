@@ -1,0 +1,37 @@
+name: ci-chromium
+description: Install the headless Chromium that the checkout's Playwright uses, with its system packages in the background.
+
+# The checkout's npm packages are installed first. The system packages bring fallback fonts, which change how wide text is,
+# so a job waits for them before it measures a page: `sh "$CHROMIUM" wait`, with the `script` output in CHROMIUM. Any other
+# use of the browser can follow at once, because the action ends only when Chromium has started.
+
+outputs:
+  script:
+    description: Path of the script whose `wait` ends when the system packages are in, and fails when they are not
+    value: ${{ steps.start.outputs.script }}
+
+runs:
+  using: composite
+  steps:
+    - id: version
+      shell: bash
+      run: sh "$GITHUB_ACTION_PATH/chromium.sh" key
+
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.version.outputs.key }}
+
+    - id: start
+      shell: bash
+      run: |
+        sh "$GITHUB_ACTION_PATH/chromium.sh" start
+        echo "script=$GITHUB_ACTION_PATH/chromium.sh" >> "$GITHUB_OUTPUT"
+
+    # Nothing checks a cached browser against a lockfile, so a pull request never writes what a later run starts.
+    - if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.version.outputs.key }}

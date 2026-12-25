@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { calledWorkflowPath, jobBlock, stepBlock, stepScript } from './workflow-steps.mjs'
+import { calledWorkflowPath, jobBlock, jobCondition, stepBlock, stepScript } from './workflow-steps.mjs'
 
 const workflows = [
   [fileURLToPath(new URL('../../.github/workflows/site-ci.yml', import.meta.url)), 'config'],
@@ -148,14 +148,14 @@ const [deployPath] = workflows[1]
 
 describe('the runner check', () => {
   const implementation = calledWorkflowPath(ciPath, 'config')
-  const classes = ['LIGHT', 'BUILD', 'DATABASE', 'DEPLOY']
+  const classes = ['LIGHT', 'BUILD', 'DATABASE', 'HEAVY', 'DEPLOY']
   const check = (value, visibility, name = 'CI_RUNNER_BUILD') => {
     const folder = fixture()
     const bin = join(folder, 'bin')
     mkdirSync(bin)
     writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho ${visibility}\n`, { mode: 0o755 })
     return run(folder, stepScript(implementation, 'config', 'Check runners'), {
-      PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'owner/site', CLASSES: 'light build database deploy', [name]: value,
+      PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'owner/site', CLASSES: 'light build database heavy deploy', [name]: value,
     })
   }
 
@@ -164,7 +164,7 @@ describe('the runner check', () => {
     assert.equal(steps?.[0].trim(), '- name: Check runners')
     const block = stepBlock(implementation, 'config', 'Check runners')
     assert.match(block, /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/mu)
-    assert.match(block, /^ {10}CLASSES: light build database deploy$/mu)
+    assert.match(block, /^ {10}CLASSES: light build database heavy deploy$/mu)
     for (const name of classes) assert.ok(block.includes(`\n          CI_RUNNER_${name}: \${{ vars.CI_RUNNER_${name} }}\n`), name)
     assert.doesNotMatch(readFileSync(implementation, 'utf8'), /^ {6}runner:$/mu)
   })
@@ -204,22 +204,16 @@ describe('the runner check', () => {
 
 describe('capabilities control the consumer steps', () => {
   test('every CI job depends on validated config before any install', () => {
-    for (const id of ['checks', 'sql', 'repo', 'secrets', 'infra']) {
-      assert.match(jobBlock(ciPath, id), /^ {4}needs: config$/mu)
+    for (const id of ['checks', 'browser', 'sql', 'repo', 'secrets', 'infra']) {
+      assert.match(jobBlock(ciPath, id), /^ {4}needs: \[(?:[\w-]+, )*config\]$/mu)
     }
   })
 
-  test('the SQL job uses the validated accounts capability on a full run', () => {
-    const source = jobBlock(ciPath, 'sql').match(/^ {6}RUN_SQL: \$\{\{ (.+) \}\}$/mu)?.[1]
-    assert.ok(source, 'SQL has a capability and scope condition')
+  test('the SQL job uses the validated accounts capability', () => {
     for (const capability of ['false', 'true']) {
       const outputs = fixtureOutputs(ciPath, 'config', { ...values, 'has-accounts': capability })
-      assert.equal(runInNewContext(source.replaceAll('outputs.has-accounts', "outputs['has-accounts']"), {
-        needs: { config: { outputs } },
-        inputs: { full: true, segments: '[]' },
-        contains: (list, item) => list.includes(item),
-        fromJSON: JSON.parse,
-      }), capability === 'true')
+      const scope = { outputs: { full: 'false', segments: '["sql"]' } }
+      assert.equal(jobCondition(ciPath, 'sql', { needs: { scope, config: { outputs } } }), capability === 'true')
     }
   })
 
@@ -234,6 +228,7 @@ describe('capabilities control the consumer steps', () => {
       })
       const folder = fixture()
       writeFileSync(join(folder, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$*"\n', { mode: 0o700 })
+      writeFileSync(join(folder, 'package.json'), '{"scripts":{}}')
       const result = run(folder, stepScript(ciPath, 'checks', name), { PATH: `${folder}:${process.env.PATH}`, HAS_THEME: theme })
       assert.equal(result.status, 0, result.stderr)
       assert.equal(result.stdout.split('\n').includes('run check:theme'), capability === 'true')
@@ -280,6 +275,7 @@ describe('capabilities control the consumer steps', () => {
   test('api install, typecheck and test use the directory rather than the form flag', () => {
     const folder = fixture()
     writeFileSync(join(folder, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$NPM_LOG"\n', { mode: 0o700 })
+    writeFileSync(join(folder, 'package.json'), '{"scripts":{}}')
     const log = join(folder, 'npm-log')
     const env = { PATH: `${folder}:${process.env.PATH}`, NPM_LOG: log }
     const script = ['Install api', "'Test: site'"].map((name) => stepScript(ciPath, 'checks', name)).join('\n')
@@ -332,7 +328,7 @@ describe('capabilities control the consumer steps', () => {
     const checks = jobBlock(ciPath, 'checks')
     assert.ok(checks.includes('node scripts/check-npm-policy.mjs'))
     assert.ok(checks.indexOf('node scripts/check-npm-policy.mjs') < checks.indexOf('npm ci'))
-    assert.match(stepBlock(ciPath, 'checks', name), /inputs\.full && steps\.install-api\.outcome == 'success'/u)
+    assert.match(stepBlock(ciPath, 'checks', name), /needs\.scope\.outputs\.full == 'true' && steps\.install-api\.outcome == 'success'/u)
   })
 
   test('deploy discovers an api directory independently of form capability', () => {
