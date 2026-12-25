@@ -476,12 +476,14 @@ jobs:
           MEDIA_BLOB_TEST_CONNECTION: UseDevelopmentStorage=true
         run: npm run test:sql --prefix api
 
-      # A failed test shows the statement that failed. The server's own log says when its data had no room left.
+      # A failed test shows the statement that failed. The server's own log says why it did not start or that its data had no
+      # room left.
       - name: Look for a full or stopped SQL Server
-        if: ${{ !cancelled() && steps.sql-tests.outcome == 'failure' }}
+        if: ${{ !cancelled() && (steps.start-containers.outcome == 'failure' || steps.sql-tests.outcome == 'failure') }}
         run: |
-          docker inspect --format 'SQL Server is {{.State.Status}}, killed for memory: {{.State.OOMKilled}}' accounts-sql
+          docker inspect --format 'SQL Server is {{.State.Status}}, killed for memory: {{.State.OOMKilled}}' accounts-sql || true
           docker exec accounts-sql df -m /var/opt/mssql/data || true
+          docker logs --tail 30 accounts-sql 2>&1 || true
           if docker logs accounts-sql 2>&1 | grep -E 'Error: (1101|1105|5149|9002),|operating system error 112|not enough space'; then
             echo '::error::SQL Server ran out of room for its data, which lies in memory with a fixed size. Raise size= of its --tmpfs in the Start SQL Server and Azurite step.'
           fi

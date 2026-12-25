@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { jobBlock, jobCondition, stepBlock, stepScript } from './workflow-steps.mjs'
+import { jobBlock, jobCondition, stepBlock, stepCondition, stepScript } from './workflow-steps.mjs'
 
 const workflowPath = fileURLToPath(new URL('../../.github/workflows/site-ci.yml', import.meta.url))
 const workflow = () => readFileSync(workflowPath, 'utf8')
@@ -17,6 +17,7 @@ const siteStep = "'Test: site'"
 const browserStep = 'Run Playwright'
 const sqlStep = "'Test: sql'"
 const containersStep = 'Start SQL Server and Azurite'
+const diagnosisStep = 'Look for a full or stopped SQL Server'
 const driftStep = 'Site template drift'
 const sharedAction = (names) => new RegExp(`^ +(?:- )?uses: APKiwiOrg/ci-workflows/\\.github/actions/(?:${names})@[a-f0-9]{40}(?: # .+)?$`, 'mu')
 const folders = []
@@ -122,8 +123,7 @@ describe('the selection decides which jobs start', () => {
 
   test('a full run without accounts starts the SQL job and skips each of its steps', () => {
     assert.match(job('sql'), /^ {6}RUN_SQL: \$\{\{ needs\.config\.outputs\.has-accounts \}\}$/mu)
-    const [diagnosis, ...gated] = stepsOf('sql').reverse()
-    assert.match(diagnosis, /^ {8}if: \$\{\{ !cancelled\(\) && steps\.sql-tests\.outcome == 'failure' \}\}$/mu)
+    const gated = stepsOf('sql').filter((source) => !source.startsWith(`name: ${diagnosisStep}\n`))
     assert.ok(gated.length > 0)
     for (const source of gated) assert.match(source, /^ {8}if: env\.RUN_SQL == 'true'$/mu)
   })
@@ -393,7 +393,7 @@ describe('SQL Server and Azurite for the accounts tests', () => {
 describe('the SQL job', () => {
   test('installs the api under npm policy, starts both services and then runs its suite', () => {
     assert.deepEqual(stepNames('sql'), [
-      'actions/checkout', 'Set up Node', 'npm install policy', 'Install api', containersStep, sqlStep, 'Look for a full or stopped SQL Server',
+      'actions/checkout', 'Set up Node', 'npm install policy', 'Install api', containersStep, sqlStep, diagnosisStep,
     ])
     assert.match(step('sql', 'npm install policy'), /^ {8}run: node scripts\/check-npm-policy\.mjs$/mu)
     assert.match(step('sql', 'Install api'), /^ {8}run: npm ci --prefix api$/mu)
@@ -410,6 +410,44 @@ describe('the SQL job', () => {
     assert.doesNotMatch(workflow(), /AccountKey|Eby8vdM02/u)
   })
 
+  for (const [label, start, tests, looks, cancelled = false] of [
+    ['a server that did not start', 'failure', 'skipped', true],
+    ['a failed suite', 'success', 'failure', true],
+    ['a passed suite', 'success', 'success', false],
+    ['a site without accounts', 'skipped', 'skipped', false],
+    ['a cancelled run', 'success', 'failure', false, true],
+  ]) {
+    test(`the job ${looks ? 'looks' : 'does not look'} at the server after ${label}`, () => {
+      const steps = { 'start-containers': { outcome: start }, 'sql-tests': { outcome: tests } }
+      assert.equal(stepCondition(workflowPath, 'sql', diagnosisStep, { steps, cancelled: () => cancelled }), looks)
+    })
+  }
+
+  // Runs the look at the server against a stub docker that prints the log. `up` is false for a stopped server and null for none.
+  function lookAtServer(log, up) {
+    const base = folder('sql-look')
+    writeFileSync(join(base, 'docker'), [
+      '#!/bin/sh', '[ "$SQL_UP" != null ] || { echo "No such container: accounts-sql" >&2; exit 1; }',
+      'case "$1" in', '  logs) printf "%s\\n" "$SQL_LOG" ;;', '  exec) [ "$SQL_UP" = true ] ;;', '  *) echo "$*" ;;', 'esac',
+    ].join('\n') + '\n', { mode: 0o700 })
+    return spawnSync('bash', ['-e', '-c', stepScript(workflowPath, 'sql', diagnosisStep)], {
+      cwd: base, encoding: 'utf8', env: { PATH: `${base}:${process.env.PATH}`, SQL_LOG: log, SQL_UP: String(up) },
+    })
+  }
+
+  test('a server that stopped while it started shows its state and its log', () => {
+    const { status, stdout, stderr } = lookAtServer('This program has encountered a fatal error and cannot continue running.', false)
+    assert.equal(status, 0, stderr)
+    assert.match(stdout, /OOMKilled/u)
+    assert.match(stdout, /^This program has encountered a fatal error/mu)
+  })
+
+  test('a server that was never made leaves the failure to the step that starts it', () => {
+    const { status, stdout, stderr } = lookAtServer('', null)
+    assert.equal(status, 0, stderr)
+    assert.doesNotMatch(stdout, /::error::/u)
+  })
+
   for (const [label, log, full] of [
     ['a file that cannot grow', 'Error: 5149, Severity: 16, State: 3.', true],
     ['a full filegroup', '2026-01-01 spid51 Error: 1105, Severity: 17, State: 2.', true],
@@ -417,11 +455,7 @@ describe('the SQL job', () => {
     ['another failure', 'Error: 1205, Severity: 13, State: 51.', false],
   ]) {
     test(`after a failed run ${label} ${full ? 'is named as a full memory disk' : 'is left to its test'}`, () => {
-      const base = folder('sql-room')
-      writeFileSync(join(base, 'docker'), '#!/bin/sh\ncase "$1" in logs) printf "%s\\n" "$SQL_LOG" ;; exec) exit 1 ;; *) echo "$*" ;; esac\n', { mode: 0o700 })
-      const result = spawnSync('bash', ['-e', '-c', stepScript(workflowPath, 'sql', 'Look for a full or stopped SQL Server')], {
-        cwd: base, encoding: 'utf8', env: { PATH: `${base}:${process.env.PATH}`, SQL_LOG: log },
-      })
+      const result = lookAtServer(log, true)
       assert.equal(result.status, 0, result.stderr)
       assert.match(result.stdout, /OOMKilled/u)
       assert.equal(result.stdout.includes('::error::SQL Server ran out of room'), full)

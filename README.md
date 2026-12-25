@@ -348,8 +348,8 @@ Only then does it publish the local `ACCOUNTS_SQL_TEST_SERVER` connection string
 not encrypted, since the server listens on the loopback of a machine that is thrown away.
 
 SQL Server keeps its data in memory, with a fixed size, and has a memory limit of its own, because it otherwise takes most
-of what it finds. The two together leave room for the tests on a machine with 8 GB. After a failed run the job reads the
-server's log and says so when the data ran out of room or the server was stopped for memory.
+of what it finds. The two together leave room for the tests on a machine with 8 GB. When the server did not start or a test
+failed, the job prints the state of the server and the end of its log, and says so when the data ran out of room.
 
 The job then runs `npm run test:sql --prefix api` with that connection string and `MEDIA_BLOB_TEST_CONNECTION` set to the
 SDK's emulator shorthand `UseDevelopmentStorage=true` in the test environment, so no emulator key appears in
