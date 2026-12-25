@@ -683,9 +683,19 @@ describe('the site checks', () => {
     assert.deepEqual([needs['route types'], needs.lint, needs.types], [undefined, ['route types'], ['route types']])
   })
 
-  for (const script of ['lint', 'typecheck']) {
-    test(`a ${script} that makes the route types itself never runs beside the other`, () => {
-      const { calls } = runSiteChecks({ helper: true, scripts: { ...apart, [script]: 'react-router typegen && tool' } })
+  // Beside each other they run with --ignore-scripts, which passes over every pre and post script, those of a nested npm run too.
+  for (const [label, scripts] of [
+    ['a lint that makes the route types itself', { lint: 'react-router typegen && eslint .' }],
+    ['a type check that makes the route types itself', { typecheck: 'react-router typegen && tsc' }],
+    ['a prelint with a check of its own', { prelint: 'npm run typegen && node scripts/check-x.mjs' }],
+    ['a pretypecheck with a check of its own', { pretypecheck: 'npm run typegen && node scripts/check-x.mjs' }],
+    ['a postlint', { postlint: 'node scripts/check-x.mjs' }],
+    ['a posttypecheck', { posttypecheck: 'node scripts/check-x.mjs' }],
+    ['a lint that runs another script', { lint: 'npm run lint:app' }],
+    ['no typegen script', { typegen: undefined }],
+  ]) {
+    test(`${label} keeps lint and types in turn with all their scripts`, () => {
+      const { calls } = runSiteChecks({ helper: true, scripts: { ...apart, ...scripts } })
       assert.deepEqual(calls.slice(0, 2), ['npm run lint', 'npm run typecheck'])
     })
   }

@@ -199,9 +199,10 @@ jobs:
           const pair = { cores: 2, leastCores: 2 }
           const suite = { cores: 4, leastCores: 2 }
 
-          // `lint` and `typecheck` write the route types into one folder. They run beside each other only where both leave
-          // that to `typegen` in their pre scripts, which --ignore-scripts passes over.
-          const typesApart = 'typegen' in scripts && !/\btypegen\b/u.test(`${scripts.lint} ${scripts.typecheck}`)
+          // `lint` and `typecheck` write the route types into one folder. They run beside each other only where `typegen` is
+          // all that their pre scripts do, because --ignore-scripts passes over every pre and post script, nested ones too.
+          const typesApart = 'typegen' in scripts && scripts.prelint === 'npm run typegen' && scripts.pretypecheck === 'npm run typegen'
+            && !('postlint' in scripts) && !('posttypecheck' in scripts) && !/\b(?:npm|typegen)\b/u.test(`${scripts.lint} ${scripts.typecheck}`)
           const lintAndTypes = typesApart ? [
             { name: 'route types', seconds: 3, run: runs('run', 'typegen') },
             { name: 'lint', needs: ['route types'], seconds: 90, ...pair, run: runs('run', '--ignore-scripts', 'lint') },
