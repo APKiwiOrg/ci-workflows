@@ -780,16 +780,16 @@ segment was not selected, and a job that does not test may skip when it is liste
 
 ## Actions
 
-Four composite actions under `.github/actions/`. A caller pins each one to a commit of this repository, the
+Five composite actions under `.github/actions/`. A caller pins each one to a commit of this repository, the
 same way it pins a reusable workflow:
 
 ```yaml
 uses: APKiwiOrg/ci-workflows/.github/actions/ci-scope@<full commit sha>
 ```
 
-Each action runs a standard library Python script with `python3` 3.8 or later under `bash`. They need
-`python3` on the runner's `PATH` under `bash`, which GitHub-hosted Linux and macOS runners have, and a Windows
-job sets Python up first. A job in a container needs both in its image. Inputs reach the scripts through
+Each action but [ci-chromium](#ci-chromium), which runs a shell script, runs a standard library Python script with
+`python3` 3.8 or later under `bash`. They need `python3` on the runner's `PATH` under `bash`, which GitHub-hosted
+Linux and macOS runners have, and a Windows job sets Python up first. A job in a container needs both in its image. Inputs reach the scripts through
 `env` only.
 
 ### ci-scope
@@ -992,6 +992,37 @@ test-secrets:
         fetch-depth: 0
         persist-credentials: false
     - uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@<full commit sha>
+```
+
+### ci-chromium
+
+Installs the headless Chromium that the checkout's Playwright uses and starts it once. The job sets Node up and
+installs the npm packages first, and its `package-lock.json` names the Playwright version. A test that asks for a
+headed browser or a `channel` needs its own install, since only the headless shell is downloaded.
+
+The download is cached under the Playwright version, the system and the architecture. Nothing checks a cached browser
+against a lockfile, as npm does with a cached package, so a pull request restores the cache and never writes it.
+
+The system packages that Playwright lists are installed in the background, because apt takes longer than most of
+what a job does before its first test. Apt itself is never cached. When Chromium starts without them, which the action
+finds out by starting it, the job goes on at once. When it does not, the action waits for them and starts it again.
+They also bring fallback fonts, which change how wide text is, so a job waits for them before it measures a page. The
+wait fails when they did not go in, and prints how long it took.
+
+| Output | Meaning |
+| --- | --- |
+| `script` | Path of the script whose `wait` ends when the system packages are in. |
+
+```yaml
+- run: npm ci
+- id: chromium
+  uses: APKiwiOrg/ci-workflows/.github/actions/ci-chromium@<full commit sha>
+- run: npm run build
+- env:
+    CHROMIUM: ${{ steps.chromium.outputs.script }}
+  run: |
+    sh "$CHROMIUM" wait
+    npx playwright test
 ```
 
 ### ci-finish
