@@ -418,7 +418,8 @@ describe('the SQL job', () => {
     ['a cancelled run', 'success', 'failure', false, true],
   ]) {
     test(`the job ${looks ? 'looks' : 'does not look'} at the server after ${label}`, () => {
-      const steps = { 'start-containers': { outcome: start }, 'sql-tests': { outcome: tests } }
+      const idOf = (name) => step('sql', name).match(/^ +id: ([\w-]+)$/mu)?.[1]
+      const steps = { [idOf(containersStep)]: { outcome: start }, [idOf(sqlStep)]: { outcome: tests } }
       assert.equal(stepCondition(workflowPath, 'sql', diagnosisStep, { steps, cancelled: () => cancelled }), looks)
     })
   }
@@ -664,7 +665,7 @@ export async function runSteps(steps, options) {
   }
 }
 
-const apart = { typegen: 'react-router typegen', prelint: 'npm run typegen', pretypecheck: 'npm run typegen' }
+const apart = { typegen: 'react-router typegen', prelint: 'react-router typegen', pretypecheck: 'npm run typegen' }
 const everyCall = [
   'npm run lint', 'npm run typecheck', 'npm test', 'npm run typecheck --prefix api', 'npm test --prefix api', 'npm run check:theme',
   // Site issue 96: the importer installs with scripts off before its tests run.
@@ -721,12 +722,13 @@ describe('the site checks', () => {
   for (const [label, scripts] of [
     ['a lint that makes the route types itself', { lint: 'react-router typegen && eslint .' }],
     ['a type check that makes the route types itself', { typecheck: 'react-router typegen && tsc' }],
-    ['a prelint with a check of its own', { prelint: 'npm run typegen && node scripts/check-x.mjs' }],
+    ['a prelint with a check of its own', { prelint: 'react-router typegen && node scripts/check-x.mjs' }],
     ['a pretypecheck with a check of its own', { pretypecheck: 'npm run typegen && node scripts/check-x.mjs' }],
     ['a postlint', { postlint: 'node scripts/check-x.mjs' }],
     ['a posttypecheck', { posttypecheck: 'node scripts/check-x.mjs' }],
     ['a lint that runs another script', { lint: 'npm run lint:app' }],
     ['no typegen script', { typegen: undefined }],
+    ['no prelint', { prelint: undefined }],
   ]) {
     test(`${label} keeps lint and types in turn with all their scripts`, () => {
       const { calls } = runSiteChecks({ helper: true, scripts: { ...apart, ...scripts } })

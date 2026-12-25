@@ -286,10 +286,11 @@ hides another. The job builds nothing. Full runs then audit dependencies. A cata
 card tests draw in it.
 
 `lint` and `typecheck` often both generate route types into one folder, and then they cannot run beside each other. They
-do when the site has a `typegen` script and both `prelint` and `pretypecheck` are exactly `npm run typegen`. The step then
-runs `typegen` once and both scripts with `--ignore-scripts`, which passes over every `pre` and `post` script. So a site
-whose `pre` scripts do more, that has a `postlint` or a `posttypecheck`, or whose `lint` or `typecheck` calls npm, runs
-`lint` and then `typecheck` with all their scripts.
+do when the site has a `typegen` script and both `prelint` and `pretypecheck` are exactly `npm run typegen` or the
+command of `typegen` itself, which starts without a second npm. The step then runs `typegen` once and both scripts with
+`--ignore-scripts`, which passes over every `pre` and `post` script. So a site whose `pre` scripts do more, that has a
+`postlint` or a `posttypecheck`, or whose `lint` or `typecheck` calls npm, runs `lint` and then `typecheck` with all
+their scripts.
 
 `Test: browser` builds the site once, checks the asset budget, waits for the system packages of Chromium, since they bring
 the fonts its tests measure with, and runs the whole Playwright suite. The site's own Playwright config chooses the number
