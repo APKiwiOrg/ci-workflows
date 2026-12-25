@@ -18,6 +18,9 @@ This file holds the rules for changing them.
   `.github/actions`, is pinned to a full commit SHA with its version in a trailing comment. An `action.yml`
   holds no relative `uses: ./` path, since inside a composite action that is the caller's workspace. The
   same check enforces both. A new action adds its folder to `.github/dependabot.yml`.
+- A reusable workflow calls an action of this repository at a commit too, since a relative path would be the
+  caller's workspace. A branch that adds such a pin lands with a merge commit, because a squash drops the
+  pinned one.
 - Workflow and action inputs reach scripts only through `env`, never by expression interpolation into a
   `run` line.
 - A load or stress run needs the owner's explicit permission before it starts. Ask first, as its own message,

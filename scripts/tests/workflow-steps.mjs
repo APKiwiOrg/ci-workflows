@@ -2,6 +2,7 @@
 // run one step's shell with stubs. Node built-ins only, because this repository has no Node toolchain.
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
 
 const indent = (line) => line.length - line.trimStart().length
 const blank = (line) => line.trim() === ''
@@ -35,6 +36,15 @@ export function calledWorkflowPath(workflowPath, jobId) {
   const relative = jobBlock(workflowPath, jobId).match(/^ {4}uses: (\.\/\.github\/workflows\/[\w-]+\.yml)$/mu)?.[1]
   if (!relative) throw new Error(`job ${jobId} has no local reusable workflow call`)
   return resolve(dirname(workflowPath), '../..', relative)
+}
+
+// Whether a job's `if:` holds for these contexts, with fromJSON failing on a missing value as it does on GitHub.
+export function jobCondition(workflowPath, jobId, contexts) {
+  const [, line, folded] = jobBlock(workflowPath, jobId).match(/^ {4}if: (?:>-\n((?: {6}.+\n)+)|(.+)$)/mu)?.map((part) => part?.trim()) ?? []
+  if (!(line ?? folded)) throw new Error(`job ${jobId} has no condition`)
+  return runInNewContext((line ?? folded).replace(/\.([A-Za-z_]\w*(?:-\w+)+)/gu, "['$1']"), {
+    contains: (list, item) => list.includes(item), fromJSON: JSON.parse, ...contexts,
+  })
 }
 
 export function stepBlock(workflowPath, jobId, stepName) {

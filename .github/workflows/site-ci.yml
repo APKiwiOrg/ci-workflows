@@ -3,6 +3,12 @@ name: site-ci
 on:
   workflow_call:
     inputs:
+      select:
+        description: >-
+          Choose the tests from the caller's .github/ci-scope.txt and earlier runs, in place of `full` and `segments`.
+          The Scope job asks for `actions: read` with either value, so every caller has to grant it
+        default: false
+        type: boolean
       node-version-file:
         description: File naming the Node version jobs after config validation install
         required: false
@@ -19,21 +25,114 @@ on:
         default: infra/main.bicep
         type: string
       full:
-        description: Run every applicable stage
+        description: Run every applicable stage. Not read with `select`
         default: true
         type: boolean
       segments:
-        description: JSON array of selected segments for a partial run (site, sql, infra)
+        description: JSON array of selected segments for a partial run (site, sql, infra). Not read with `select`
         default: '[]'
         type: string
     outputs:
       has-accounts:
         description: Validated accounts capability
         value: ${{ jobs.config.outputs.has-accounts }}
+      full:
+        description: Whether every applicable stage was selected, for the `full` input of ci-finish
+        value: ${{ jobs.scope.outputs.full }}
+      display-segments:
+        description: JSON array of the selected stages, for the `segments` input of ci-finish
+        value: ${{ jobs.scope.outputs.display-segments }}
+      reason:
+        description: One line saying why these stages were selected
+        value: ${{ jobs.scope.outputs.reason }}
 
 permissions: {}
 
 jobs:
+  # It runs with a selection from the caller as well, because a full verdict refuses a skipped job.
+  scope:
+    name: Scope
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      full: ${{ steps.selection.outputs.full }}
+      segments: ${{ steps.selection.outputs.segments }}
+      display-segments: ${{ steps.selection.outputs.display-segments }}
+      reason: ${{ steps.selection.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.select
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github/ci-scope.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: scope
+        if: inputs.select
+        uses: APKiwiOrg/ci-workflows/.github/actions/ci-scope@49badd1dc016354ef7c95df470c7eda76e7a1dd6 # ci-workflows ci-scope
+      - id: tested
+        if: inputs.select && github.event_name == 'push'
+        uses: APKiwiOrg/ci-workflows/.github/actions/ci-tested-tree@49badd1dc016354ef7c95df470c7eda76e7a1dd6 # ci-workflows ci-tested-tree
+      - name: Validate selection
+        id: selection
+        env:
+          SELECT: ${{ inputs.select }}
+          CALLER_FULL: ${{ inputs.full }}
+          CALLER_SEGMENTS: ${{ inputs.segments }}
+          SCOPE_FULL: ${{ steps.scope.outputs.full }}
+          SCOPE_SEGMENTS: ${{ steps.scope.outputs.segments }}
+          SCOPE_REASON: ${{ steps.scope.outputs.reason }}
+          SCOPE_CHANGED: ${{ steps.scope.outputs.changed }}
+          TREE_REUSE: ${{ steps.tested.outputs.reuse }}
+          TREE_REASON: ${{ steps.tested.outputs.reason }}
+          TREE_RUN_URL: ${{ steps.tested.outputs.run-url }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          if os.environ["SELECT"] == "true":
+              full, chosen = os.environ["SCOPE_FULL"], os.environ["SCOPE_SEGMENTS"]
+              reason, changed = os.environ["SCOPE_REASON"], os.environ["SCOPE_CHANGED"]
+          else:
+              full, chosen = os.environ["CALLER_FULL"], os.environ["CALLER_SEGMENTS"]
+              reason, changed = "The caller chose the tests.", ""
+          if full not in ("true", "false") or not reason:
+              raise SystemExit("Missing or invalid scope decision")
+          segments = json.loads(chosen)
+          if not isinstance(segments, list) or any(group not in ("site", "sql", "infra") for group in segments):
+              raise SystemExit("Invalid site test segments")
+
+          # A push without a usable comparison still needs a full run, even if an older marker exists.
+          event = os.environ["GITHUB_EVENT_NAME"]
+          can_reuse = event == "push" and changed != ""
+          run_url = os.environ["TREE_RUN_URL"]
+          if can_reuse and os.environ["TREE_REUSE"] == "true" and run_url:
+              full, segments = "false", []
+              reason = f"{os.environ['TREE_REASON']}. Reusing {run_url}."
+
+          display = ["config", "repo", "secrets"]
+          if full == "true" or "site" in segments:
+              display += ["site", "browser"]
+          for group in ("sql", "infra"):
+              if full == "true" or group in segments:
+                  display.append(group)
+          if full == "true":
+              display.append("audit")
+
+          reason += " Config, repository and history checks are always selected."
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"full={full}", file=output)
+              print(f"segments={json.dumps(segments, separators=(',', ':'))}", file=output)
+              print(f"display-segments={json.dumps(display, separators=(',', ':'))}", file=output)
+              print(f"reason={reason}", file=output)
+          print(reason)
+          PY
+
   config:
     name: Site config
     uses: ./.github/workflows/site-config.yml
@@ -41,53 +140,182 @@ jobs:
       contents: read
 
   checks:
-    needs: config
+    needs: [scope, config]
+    if: needs.scope.outputs.full == 'true' || contains(fromJSON(needs.scope.outputs.segments), 'site')
     name: Site build and checks
-    runs-on: ${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}
-    timeout-minutes: 12
+    runs-on: ${{ vars.CI_RUNNER_HEAVY || 'ubuntu-26.04' }}
+    timeout-minutes: 15
     permissions:
       contents: read
-    env:
-      RUN_SITE: ${{ inputs.full || contains(fromJSON(inputs.segments), 'site') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN_SITE == 'true' || inputs.full
         with:
           persist-credentials: false
 
       - name: Set up Node
-        id: setup-node
-        if: env.RUN_SITE == 'true' || inputs.full
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ${{ inputs.node-version-file }}
           cache: npm
 
       - name: npm install policy
-        if: env.RUN_SITE == 'true' || inputs.full
         run: node scripts/check-npm-policy.mjs
 
       - name: Install
-        if: env.RUN_SITE == 'true' || inputs.full
         run: npm ci
 
       # Before lint, because the API files are linted with their own types.
       - name: Install api
         id: install-api
-        if: env.RUN_SITE == 'true' || inputs.full
         run: |
           if [ -d api ]; then
             npm ci --prefix api
           fi
 
-      # Catalog builds and card tests use Chromium to draw share cards.
+      # The card tests of a catalog draw in Chromium.
       - name: Install Chromium
-        if: env.RUN_SITE == 'true' && needs.config.outputs.has-catalog == 'true'
-        run: npx playwright install --with-deps chromium
+        id: chromium
+        if: needs.config.outputs.has-catalog == 'true'
+        uses: APKiwiOrg/ci-workflows/.github/actions/ci-chromium@3672e182cfc4a828d3c30bb904af0021d923a0a4 # ci-workflows ci-chromium
+
+      # One list for every site. With the site's side-by-side.mjs its steps share the cores, and without it they take turns.
+      - name: 'Test: site'
+        if: ${{ !cancelled() && steps.install-api.outcome == 'success' }}
+        env:
+          HAS_THEME: ${{ needs.config.outputs.has-theme }}
+          ANALYTICS_TEST_TOKEN: ${{ needs.config.outputs.analytics == 'cloudflare' && inputs.analytics-test-token || '' }}
+          CHROMIUM: ${{ steps.chromium.outputs.script }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process'
+          import { existsSync, readFileSync } from 'node:fs'
+          import { resolve } from 'node:path'
+          import { pathToFileURL } from 'node:url'
+          const { ANALYTICS_TEST_TOKEN, CHROMIUM, HAS_THEME } = process.env
+          const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'))
+          const npm = (...args) => ({ command: 'npm', args })
+          const runs = (...args) => ({ exec }) => exec(npm(...args))
+          // Each of these fills two cores or 4 GB, so a machine with two cores runs them one after another.
+          const pair = { cores: 2, leastCores: 2 }
+          const suite = { cores: 4, leastCores: 2 }
+
+          // `lint` and `typecheck` write the route types into one folder. They run beside each other only where both leave
+          // that to `typegen` in their pre scripts, which --ignore-scripts passes over.
+          const typesApart = 'typegen' in scripts && !/\btypegen\b/u.test(`${scripts.lint} ${scripts.typecheck}`)
+          const lintAndTypes = typesApart ? [
+            { name: 'route types', seconds: 3, run: runs('run', 'typegen') },
+            { name: 'lint', needs: ['route types'], seconds: 90, ...pair, run: runs('run', '--ignore-scripts', 'lint') },
+            { name: 'types', needs: ['route types'], seconds: 25, ...pair, run: runs('run', '--ignore-scripts', 'typecheck') },
+          ] : [{
+            name: 'lint and types', seconds: 115, ...pair,
+            async run({ exec, log }) {
+              const failed = []
+              for (const script of ['lint', 'typecheck']) {
+                await exec(npm('run', script)).catch((error) => { failed.push(script); log(error.message) })
+              }
+              if (failed.length > 0) throw new Error(`Failed: ${failed.join(', ')}`)
+            },
+          }]
+          const steps = [
+            ...lintAndTypes,
+            ...(CHROMIUM ? [{ name: 'browser packages', seconds: 20, run: ({ exec }) => exec({ command: 'sh', args: [CHROMIUM, 'wait'] }) }] : []),
+            {
+              name: 'unit', needs: CHROMIUM ? ['browser packages'] : [], seconds: 35, ...suite,
+              run: ({ exec }) => exec({ ...npm('test'), env: { VITE_CLOUDFLARE_ANALYTICS_TOKEN: ANALYTICS_TEST_TOKEN } }),
+            },
+            ...(existsSync('api') ? [
+              { name: 'api types', seconds: 15, ...pair, run: runs('run', 'typecheck', '--prefix', 'api') },
+              { name: 'api unit', seconds: 12, ...suite, run: runs('test', '--prefix', 'api') },
+            ] : []),
+            ...(HAS_THEME === 'true' ? [{ name: 'theme', run: runs('run', 'check:theme') }] : []),
+            // A package of its own with its own lockfile, which the weekly import runs.
+            ...(existsSync('importer/package.json') ? [{
+              name: 'importer', seconds: 25, ...pair,
+              async run({ exec }) {
+                await exec(npm('ci', '--prefix', 'importer', '--ignore-scripts'))
+                await exec(npm('test', '--prefix', 'importer'))
+              },
+            }] : []),
+          ]
+
+          const helper = resolve('scripts/side-by-side.mjs')
+          if (existsSync(helper)) {
+            const { runSteps } = await import(pathToFileURL(helper))
+            process.exitCode = await runSteps(steps, { title: 'Site checks' })
+          } else {
+            const exec = async ({ command, args, env }) => {
+              const { error, signal, status } = spawnSync(command, args, { env: { ...process.env, ...env }, stdio: 'inherit' })
+              if (error || status !== 0) throw error ?? new Error(`${signal ?? `exit ${status}`}: ${[command, ...args].join(' ')}`)
+            }
+            const failed = []
+            for (const { name, run } of steps) {
+              console.log(`\n== ${name}`)
+              await run({ exec, log: console.error }).catch((error) => { failed.push(name); console.error(error.message) })
+            }
+            if (failed.length > 0) {
+              console.error(`Failed: ${failed.join(', ')}.`)
+              process.exitCode = 1
+            }
+          }
+          NODE
+
+      # Production dependencies fail at high, every dependency at critical. A high advisory in dev tooling alone,
+      # such as a ReDoS in a build tool's glob matcher fed only repository paths, reaches no deployed code, so it
+      # waits for the weekly osv-scanner report instead of blocking every site. Critical ones, malware included,
+      # still fail here wherever they sit.
+      - name: 'Test: audit'
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' && steps.install-api.outcome == 'success' }}
+        run: |
+          npm audit --omit=dev --audit-level=high
+          npm audit --audit-level=critical
+          if [ -d api ]; then
+            npm audit --omit=dev --audit-level=high --prefix api
+            npm audit --audit-level=critical --prefix api
+          fi
+          # A catalog site's importer is its own package with its own lockfile, which npm audit reads.
+          if [ -d importer ]; then
+            npm audit --omit=dev --audit-level=high --prefix importer
+            npm audit --audit-level=critical --prefix importer
+          fi
+
+  browser:
+    name: 'Test: browser'
+    needs: [scope, config]
+    if: needs.scope.outputs.full == 'true' || contains(fromJSON(needs.scope.outputs.segments), 'site')
+    runs-on: ${{ vars.CI_RUNNER_HEAVY || 'ubuntu-26.04' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ inputs.node-version-file }}
+          cache: npm
+
+      - name: npm install policy
+        run: node scripts/check-npm-policy.mjs
+
+      - name: Install
+        run: npm ci
+
+      # Before the API packages and the build, so its system packages go in beside both.
+      - name: Install Chromium
+        id: chromium
+        uses: APKiwiOrg/ci-workflows/.github/actions/ci-chromium@3672e182cfc4a828d3c30bb904af0021d923a0a4 # ci-workflows ci-chromium
+
+      - name: Install api
+        run: |
+          if [ -d api ]; then
+            npm ci --prefix api
+          fi
 
       # Browser fixtures intercept telemetry locally. Use only the fixture token in CI.
       - name: Build
-        if: env.RUN_SITE == 'true'
         env:
           ANALYTICS: ${{ needs.config.outputs.analytics }}
           ANALYTICS_TEST_TOKEN: ${{ inputs.analytics-test-token }}
@@ -117,128 +345,39 @@ jobs:
           process.exit(result.status ?? 1)
           NODE
 
-      - name: 'Test: site'
-        if: ${{ !cancelled() && env.RUN_SITE == 'true' && steps.install-api.outcome == 'success' }}
+      # The tests measure text, and the packages bring fonts.
+      - name: Wait for the system packages
         env:
-          HAS_THEME: ${{ needs.config.outputs.has-theme }}
-          ANALYTICS_TEST_TOKEN: ${{ needs.config.outputs.analytics == 'cloudflare' && inputs.analytics-test-token || '' }}
-        run: |
-          npm run lint
-          npm run typecheck
-          if [ -d api ]; then
-            npm run typecheck --prefix api
-          fi
-          VITE_CLOUDFLARE_ANALYTICS_TOKEN="$ANALYTICS_TEST_TOKEN" npm test
-          if [ -d api ]; then
-            npm test --prefix api
-          fi
-          if [ "$HAS_THEME" = true ]; then
-            npm run check:theme
-          fi
-
-      # The catalog importer has its own lockfile and runs even if another test fails.
-      - name: 'Test: importer'
-        if: ${{ !cancelled() && env.RUN_SITE == 'true' && steps.setup-node.outcome == 'success' && hashFiles('importer/package.json') != '' }}
-        run: |
-          npm ci --prefix importer --ignore-scripts
-          npm test --prefix importer
-
-      # Production dependencies fail at high, every dependency at critical. A high advisory in dev tooling alone,
-      # such as a ReDoS in a build tool's glob matcher fed only repository paths, reaches no deployed code, so it
-      # waits for the weekly osv-scanner report instead of blocking every site. Critical ones, malware included,
-      # still fail here wherever they sit.
-      - name: 'Test: audit'
-        if: ${{ !cancelled() && inputs.full && steps.install-api.outcome == 'success' }}
-        run: |
-          npm audit --omit=dev --audit-level=high
-          npm audit --audit-level=critical
-          if [ -d api ]; then
-            npm audit --omit=dev --audit-level=high --prefix api
-            npm audit --audit-level=critical --prefix api
-          fi
-          # A catalog site's importer is its own package with its own lockfile, which npm audit reads.
-          if [ -d importer ]; then
-            npm audit --omit=dev --audit-level=high --prefix importer
-            npm audit --audit-level=critical --prefix importer
-          fi
-
-  # Gate the steps so ci-finish sees successful shards when browser tests are out of scope.
-  browser:
-    name: 'Test: browser'
-    needs: config
-    runs-on: ${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}
-    timeout-minutes: 33
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    permissions:
-      contents: read
-    env:
-      RUN_SITE: ${{ inputs.full || contains(fromJSON(inputs.segments), 'site') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN_SITE == 'true'
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        if: env.RUN_SITE == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: ${{ inputs.node-version-file }}
-          cache: npm
-
-      - name: npm install policy
-        if: env.RUN_SITE == 'true'
-        run: node scripts/check-npm-policy.mjs
-
-      - name: Install
-        if: env.RUN_SITE == 'true'
-        run: npm ci
-
-      - name: Install api
-        if: env.RUN_SITE == 'true'
-        run: |
-          if [ -d api ]; then
-            npm ci --prefix api
-          fi
-
-      - name: Install Chromium
-        if: env.RUN_SITE == 'true'
-        run: npx playwright install --with-deps chromium
-
-      # Browser fixtures intercept telemetry locally. Use only the fixture token in CI.
-      - name: Build
-        if: env.RUN_SITE == 'true'
-        env:
-          ANALYTICS: ${{ needs.config.outputs.analytics }}
-          ANALYTICS_TEST_TOKEN: ${{ inputs.analytics-test-token }}
-        run: |
-          if [ "$ANALYTICS" = cloudflare ]; then
-            export VITE_CLOUDFLARE_ANALYTICS_TOKEN="$ANALYTICS_TEST_TOKEN"
-          else
-            unset VITE_CLOUDFLARE_ANALYTICS_TOKEN
-          fi
-          npm run build
+          CHROMIUM: ${{ steps.chromium.outputs.script }}
+        run: sh "$CHROMIUM" wait
 
       - name: Run Playwright
-        if: env.RUN_SITE == 'true'
+        id: playwright
         env:
-          SHARD: ${{ matrix.shard }}
           VITE_CLOUDFLARE_ANALYTICS_TOKEN: ${{ needs.config.outputs.analytics == 'cloudflare' && inputs.analytics-test-token || '' }}
-        run: npm run test:e2e -- --shard="$SHARD/2"
+        run: npm run test:e2e
 
-  # Gate the steps so ci-finish sees a successful job when SQL is out of scope.
+      - name: Keep the output of failed tests
+        if: ${{ !cancelled() && steps.playwright.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-tests-${{ github.run_attempt }}
+          path: test-results/
+          retention-days: 7
+
+  # A full run of a site without accounts still starts this job, because a full verdict refuses a skipped one.
   sql:
     name: 'Test: sql'
-    needs: config
+    needs: [scope, config]
+    if: >-
+      needs.scope.outputs.full == 'true'
+      || (needs.config.outputs.has-accounts == 'true' && contains(fromJSON(needs.scope.outputs.segments), 'sql'))
     runs-on: ${{ vars.CI_RUNNER_DATABASE || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
       contents: read
     env:
-      RUN_SQL: ${{ needs.config.outputs.has-accounts == 'true' && (inputs.full || contains(fromJSON(inputs.segments), 'sql')) }}
+      RUN_SQL: ${{ needs.config.outputs.has-accounts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN_SQL == 'true'
@@ -246,7 +385,6 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        id: setup-node
         if: env.RUN_SQL == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -258,70 +396,97 @@ jobs:
         run: node scripts/check-npm-policy.mjs
 
       - name: Install api
-        id: install-api
         if: env.RUN_SQL == 'true'
         run: npm ci --prefix api
 
-      - name: Start SQL Server
-        id: start-sql
-        if: ${{ !cancelled() && env.RUN_SQL == 'true' && steps.install-api.outcome == 'success' }}
+      # SQL Server keeps its data in memory, where its tests end sooner than on the disk of a runner. It takes 80% of a
+      # machine's memory unless told otherwise, so its limit and that of its data leave room for the tests and Azurite.
+      # Blob tests run against the storage emulator. The storage SDK can send a newer API version than the emulator knows,
+      # so the version check is off.
+      - name: Start SQL Server and Azurite
+        id: start-containers
+        if: env.RUN_SQL == 'true'
         run: |
           set -eu
           sql_password="$(openssl rand -hex 24)"
           sql_password="Sql1!$sql_password"
           echo "::add-mask::$sql_password"
-          export MSSQL_SA_PASSWORD="$sql_password"
-          # Pin the stored OCI manifest because MCR's converted Docker v2 digest cannot be pulled by digest.
-          docker run -d --name accounts-sql -p 127.0.0.1:1433:1433 \
-            --env ACCEPT_EULA=Y --env MSSQL_SA_PASSWORD \
-            mcr.microsoft.com/mssql/server@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd # 2022-CU27-GDR2-ubuntu-22.04
-          for attempt in $(seq 1 30); do
-            if SQLCMDPASSWORD="$sql_password" docker exec --env SQLCMDPASSWORD accounts-sql \
-              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 -t 2 -Q 'SELECT 1' > /dev/null 2>&1; then
-              printf 'ACCOUNTS_SQL_TEST_SERVER=Server=127.0.0.1,1433;User Id=sa;Password=%s;Encrypt=true;TrustServerCertificate=true\n' "$sql_password" >> "$GITHUB_ENV"
-              exit 0
-            fi
-            if [ "$attempt" -lt 30 ]; then
-              sleep 2
-            fi
-          done
-          echo 'SQL Server did not become ready after 30 login attempts.' >&2
-          exit 1
 
-      # Blob integration tests run against the storage emulator. Only the blob service runs. The storage
-      # SDK can send a newer API version than the emulator knows, so the version check is off.
-      - name: Start Azurite
-        id: start-azurite
-        if: ${{ !cancelled() && steps.start-sql.outcome == 'success' }}
-        run: |
-          set -eu
-          # MCR stores this image as a Docker v2 manifest list, and that served digest pulls by digest.
-          azurite_image=mcr.microsoft.com/azure-storage/azurite@sha256:830430c1da1a2d537e08f3e6764dd1f5ae00cf0346bcaf625b968ec3f0971fd5 # 3.37.0
-          docker run -d --name media-blob -p 127.0.0.1:10000:10000 "$azurite_image" \
-            azurite-blob --blobHost 0.0.0.0 --blobPort 10000 --skipApiVersionCheck
+          # Calls "$@" up to 30 times, two seconds apart, until it answers.
+          answers() {
+            for attempt in $(seq 1 30); do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -lt 30 ]; then
+                sleep 2
+              fi
+            done
+            return 1
+          }
+
+          sql_login() {
+            SQLCMDPASSWORD="$sql_password" docker exec --env SQLCMDPASSWORD accounts-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 -t 2 -Q 'SELECT 1' > /dev/null 2>&1
+          }
+          start_sql() {
+            # Pin the stored OCI manifest because MCR's converted Docker v2 digest cannot be pulled by digest.
+            MSSQL_SA_PASSWORD="$sql_password" docker run -d --name accounts-sql -p 127.0.0.1:1433:1433 \
+              --tmpfs /var/opt/mssql/data:uid=10001,gid=0,mode=0770,size=3g --env MSSQL_MEMORY_LIMIT_MB=2560 \
+              --env ACCEPT_EULA=Y --env MSSQL_SA_PASSWORD \
+              mcr.microsoft.com/mssql/server@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd # 2022-CU27-GDR2-ubuntu-22.04
+            if ! answers sql_login; then
+              echo 'SQL Server did not become ready after 30 login attempts.' >&2
+              return 1
+            fi
+          }
+
           # Any HTTP status means the blob endpoint answers. curl prints 000 when nothing answers.
-          for attempt in $(seq 1 30); do
+          blob_answers() {
             code="$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:10000/devstoreaccount1 || true)"
-            if [ "$code" != 000 ]; then
-              exit 0
+            [ "$code" != 000 ]
+          }
+          start_azurite() {
+            # MCR stores this image as a Docker v2 manifest list, and that served digest pulls by digest.
+            azurite_image=mcr.microsoft.com/azure-storage/azurite@sha256:830430c1da1a2d537e08f3e6764dd1f5ae00cf0346bcaf625b968ec3f0971fd5 # 3.37.0
+            docker run -d --name media-blob -p 127.0.0.1:10000:10000 "$azurite_image" \
+              azurite-blob --blobHost 0.0.0.0 --blobPort 10000 --skipApiVersionCheck
+            if ! answers blob_answers; then
+              echo 'Azurite did not answer on 127.0.0.1:10000 after 30 attempts.' >&2
+              return 1
             fi
-            if [ "$attempt" -lt 30 ]; then
-              sleep 2
-            fi
-          done
-          echo 'Azurite did not answer on 127.0.0.1:10000 after 30 attempts.' >&2
-          exit 1
+          }
+
+          start_sql & sql=$!
+          start_azurite & azurite=$!
+          ready=true
+          wait "$sql" || ready=false
+          wait "$azurite" || ready=false
+          [ "$ready" = true ] || exit 1
+          # The server listens on this machine alone, and encrypting the loopback doubles the time of a round trip.
+          printf 'ACCOUNTS_SQL_TEST_SERVER=Server=127.0.0.1,1433;User Id=sa;Password=%s;Encrypt=false;TrustServerCertificate=true\n' "$sql_password" >> "$GITHUB_ENV"
 
       # UseDevelopmentStorage=true is the storage SDK's emulator shorthand, so no emulator key is written here.
       - name: 'Test: sql'
-        if: ${{ !cancelled() && steps.start-azurite.outcome == 'success' }}
+        id: sql-tests
+        if: env.RUN_SQL == 'true'
         env:
           ACCOUNTS_SQL_TEST_SERVER: ${{ env.ACCOUNTS_SQL_TEST_SERVER }}
           MEDIA_BLOB_TEST_CONNECTION: UseDevelopmentStorage=true
         run: npm run test:sql --prefix api
 
+      # A failed test shows the statement that failed. The server's own log says when its data had no room left.
+      - name: Look for a full or stopped SQL Server
+        if: ${{ !cancelled() && steps.sql-tests.outcome == 'failure' }}
+        run: |
+          docker inspect --format 'SQL Server is {{.State.Status}}, killed for memory: {{.State.OOMKilled}}' accounts-sql
+          docker exec accounts-sql df -m /var/opt/mssql/data || true
+          if docker logs accounts-sql 2>&1 | grep -E 'Error: (1101|1105|5149|9002),|operating system error 112|not enough space'; then
+            echo '::error::SQL Server ran out of room for its data, which lies in memory with a fixed size. Raise size= of its --tmpfs in the Start SQL Server and Azurite step.'
+          fi
+
   repo:
-    needs: config
+    needs: [scope, config]
     name: 'Test: repo'
     runs-on: ${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}
     timeout-minutes: 5
@@ -366,7 +531,7 @@ jobs:
           done
 
   secrets:
-    needs: config
+    needs: [scope, config]
     name: 'Test: secrets'
     runs-on: ${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}
     timeout-minutes: 5
@@ -381,11 +546,11 @@ jobs:
       - uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@c4eedf96d7bf7cebae3460011cf7ed0e2539757f # ci-workflows ci-secret-scan
 
   infra:
-    needs: config
-    if: inputs.full || contains(fromJSON(inputs.segments), 'infra')
+    needs: [scope, config]
+    if: needs.scope.outputs.full == 'true' || contains(fromJSON(needs.scope.outputs.segments), 'infra')
     name: 'Test: infra'
     runs-on: ${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
