@@ -56,10 +56,11 @@ jobs:
       - name: Check runners
         env:
           GH_TOKEN: ${{ github.token }}
-          CLASSES: light build database deploy
+          CLASSES: light build database heavy deploy
           CI_RUNNER_LIGHT: ${{ vars.CI_RUNNER_LIGHT }}
           CI_RUNNER_BUILD: ${{ vars.CI_RUNNER_BUILD }}
           CI_RUNNER_DATABASE: ${{ vars.CI_RUNNER_DATABASE }}
+          CI_RUNNER_HEAVY: ${{ vars.CI_RUNNER_HEAVY }}
           CI_RUNNER_DEPLOY: ${{ vars.CI_RUNNER_DEPLOY }}
         run: |
           set -eu

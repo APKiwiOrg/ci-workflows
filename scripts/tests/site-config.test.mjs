@@ -148,14 +148,14 @@ const [deployPath] = workflows[1]
 
 describe('the runner check', () => {
   const implementation = calledWorkflowPath(ciPath, 'config')
-  const classes = ['LIGHT', 'BUILD', 'DATABASE', 'DEPLOY']
+  const classes = ['LIGHT', 'BUILD', 'DATABASE', 'HEAVY', 'DEPLOY']
   const check = (value, visibility, name = 'CI_RUNNER_BUILD') => {
     const folder = fixture()
     const bin = join(folder, 'bin')
     mkdirSync(bin)
     writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho ${visibility}\n`, { mode: 0o755 })
     return run(folder, stepScript(implementation, 'config', 'Check runners'), {
-      PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'owner/site', CLASSES: 'light build database deploy', [name]: value,
+      PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'owner/site', CLASSES: 'light build database heavy deploy', [name]: value,
     })
   }
 
@@ -164,7 +164,7 @@ describe('the runner check', () => {
     assert.equal(steps?.[0].trim(), '- name: Check runners')
     const block = stepBlock(implementation, 'config', 'Check runners')
     assert.match(block, /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/mu)
-    assert.match(block, /^ {10}CLASSES: light build database deploy$/mu)
+    assert.match(block, /^ {10}CLASSES: light build database heavy deploy$/mu)
     for (const name of classes) assert.ok(block.includes(`\n          CI_RUNNER_${name}: \${{ vars.CI_RUNNER_${name} }}\n`), name)
     assert.doesNotMatch(readFileSync(implementation, 'utf8'), /^ {6}runner:$/mu)
   })
