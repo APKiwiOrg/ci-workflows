@@ -646,11 +646,11 @@ describe('the site checks', () => {
     })
 
     test(`a failure ${helper ? 'through' : 'without'} side-by-side.mjs hides no later one`, () => {
-      const result = runSiteChecks({ helper, failing: ['npm run lint', 'npm test --prefix api'] })
+      const result = runSiteChecks({ helper, failing: ['npm run lint', 'npm test --prefix api', 'npm test --prefix importer'] })
       assert.notEqual(result.status, 0)
       assert.deepEqual(result.calls, everyCall)
-      if (!helper) assert.match(result.stderr, /^Failed: lint and types, api unit\.$/mu)
-      else assert.deepEqual(result.steps.filter(({ outcome }) => outcome !== 'passed').map(({ name }) => name), ['lint and types', 'api unit'])
+      if (!helper) assert.match(result.stderr, /^Failed: lint and types, api unit, importer\.$/mu)
+      else assert.deepEqual(result.steps.filter(({ outcome }) => outcome !== 'passed').map(({ name }) => name), ['lint and types', 'api unit', 'importer'])
     })
   }
 
