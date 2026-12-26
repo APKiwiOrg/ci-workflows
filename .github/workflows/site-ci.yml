@@ -108,12 +108,12 @@ jobs:
 
       - id: scope
         if: inputs.select
-        uses: APKiwiOrg/ci-workflows/.github/actions/ci-scope@56fcf5fac6b9ba9d59396adfca87e3e1d4e91670 # ci-workflows ci-scope
+        uses: APKiwiOrg/ci-workflows/.github/actions/ci-scope@98ac4218c76cbacb5271bf2e01bf6dfeaa5a93c6 # ci-workflows ci-scope
 
       # The nightly run is a workflow of its own with the same jobs, so its passes and failures count too.
       - id: tested
         if: inputs.select && (github.event_name == 'push' || github.event_name == 'schedule')
-        uses: APKiwiOrg/ci-workflows/.github/actions/ci-tested-tree@56fcf5fac6b9ba9d59396adfca87e3e1d4e91670 # ci-workflows ci-tested-tree
+        uses: APKiwiOrg/ci-workflows/.github/actions/ci-tested-tree@98ac4218c76cbacb5271bf2e01bf6dfeaa5a93c6 # ci-workflows ci-tested-tree
         with:
           workflow: .github/workflows/ci.yml .github/workflows/ci-nightly.yml
 
@@ -124,7 +124,7 @@ jobs:
 
       - name: 'Test: config'
         id: config
-        uses: APKiwiOrg/ci-workflows/.github/actions/site-config@56fcf5fac6b9ba9d59396adfca87e3e1d4e91670 # ci-workflows site-config
+        uses: APKiwiOrg/ci-workflows/.github/actions/site-config@98ac4218c76cbacb5271bf2e01bf6dfeaa5a93c6 # ci-workflows site-config
 
       - name: Validate selection
         id: selection
@@ -233,11 +233,11 @@ jobs:
       # This pins the action to this repository's commit, so update the pin when the action changes.
       - name: 'Test: secrets'
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@56fcf5fac6b9ba9d59396adfca87e3e1d4e91670 # ci-workflows ci-secret-scan
+        uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@98ac4218c76cbacb5271bf2e01bf6dfeaa5a93c6 # ci-workflows ci-secret-scan
 
       - name: 'Test: audit'
         if: ${{ !cancelled() && steps.selection.outputs.audit-only == 'true' }}
-        uses: APKiwiOrg/ci-workflows/.github/actions/site-checks@56fcf5fac6b9ba9d59396adfca87e3e1d4e91670 # ci-workflows site-checks
+        uses: APKiwiOrg/ci-workflows/.github/actions/site-checks@98ac4218c76cbacb5271bf2e01bf6dfeaa5a93c6 # ci-workflows site-checks
         with:
           stages: '["audit"]'
 
@@ -263,7 +263,7 @@ jobs:
       - name: Start SQL Server and Azurite
         id: sql
         if: matrix.sql
-        uses: APKiwiOrg/ci-workflows/.github/actions/site-sql@56fcf5fac6b9ba9d59396adfca87e3e1d4e91670 # ci-workflows site-sql
+        uses: APKiwiOrg/ci-workflows/.github/actions/site-sql@98ac4218c76cbacb5271bf2e01bf6dfeaa5a93c6 # ci-workflows site-sql
 
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -282,7 +282,7 @@ jobs:
       - name: Install Chromium
         id: chromium
         if: matrix.chromium
-        uses: APKiwiOrg/ci-workflows/.github/actions/ci-chromium@56fcf5fac6b9ba9d59396adfca87e3e1d4e91670 # ci-workflows ci-chromium
+        uses: APKiwiOrg/ci-workflows/.github/actions/ci-chromium@98ac4218c76cbacb5271bf2e01bf6dfeaa5a93c6 # ci-workflows ci-chromium
 
       # Before lint, because the API files are linted with their own types.
       - name: Install api
@@ -337,7 +337,7 @@ jobs:
       - name: Site checks
         id: checks
         if: ${{ !cancelled() && steps.install-api.outcome == 'success' }}
-        uses: APKiwiOrg/ci-workflows/.github/actions/site-checks@56fcf5fac6b9ba9d59396adfca87e3e1d4e91670 # ci-workflows site-checks
+        uses: APKiwiOrg/ci-workflows/.github/actions/site-checks@98ac4218c76cbacb5271bf2e01bf6dfeaa5a93c6 # ci-workflows site-checks
         with:
           stages: ${{ toJSON(matrix.stages) }}
           built: ${{ steps.fonts.outcome == 'success' }}
