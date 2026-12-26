@@ -150,10 +150,9 @@ describe('disabled and unverified SHAs cannot deploy', () => {
   test('successful main-push CI admits the run and the selected SHA feeds every later job', () => {
     assert.equal(admitted(context()), true)
     assert.ok(job('guard').includes('sha: ${{ steps.ci.outputs.sha }}'))
-    assert.ok(job('config').includes('needs: guard'))
-    assert.ok(job('config').includes('checkout-ref: ${{ needs.guard.outputs.sha }}'))
-    assert.ok(job('build').includes('needs: [guard, config]'))
-    assert.ok(job('deploy').includes('needs: [guard, config, build]'))
+    assert.match(job('guard'), /^ {10}ref: \$\{\{ steps\.ci\.outputs\.sha \}\}$/mu)
+    assert.match(job('build'), /^ {4}needs: guard$/mu)
+    assert.match(job('deploy'), /^ {4}needs: \[guard, build\]$/mu)
     assert.ok(job('build').includes('ref: ${{ needs.guard.outputs.sha }}'))
     assert.ok(job('deploy').includes('ref: ${{ needs.guard.outputs.sha }}'))
   })
@@ -258,8 +257,8 @@ describe('disabled and unverified SHAs cannot deploy', () => {
     assert.equal(result.output, '')
     assert.match(result.stdout, /^::notice::/mu)
 
-    const condition = job('config').match(/^ {4}if: (.+)$/mu)?.[1]
-    assert.ok(condition, 'the config job requires a selected SHA')
+    const condition = job('build').match(/^ {4}if: (.+)$/mu)?.[1]
+    assert.ok(condition, 'the build requires a selected SHA')
     for (const [selected, expected] of [['', false], [sha, true]]) {
       assert.equal(expression(condition, { needs: { guard: { outputs: { sha: selected } } } }), expected)
     }
@@ -321,7 +320,7 @@ describe('disabled and unverified SHAs cannot deploy', () => {
     assert.doesNotMatch(source, /azure\/login|id-token:|skip_api_build|api_language|api_version/iu)
     assert.ok(job('guard').includes('actions: read'))
     const deploy = job('deploy')
-    assert.ok(deploy.includes('app_location: ${{ needs.config.outputs.app-location }}'))
+    assert.ok(deploy.includes('app_location: ${{ needs.guard.outputs.app-location }}'))
     assert.ok(deploy.includes('api_location: ${{ steps.api.outputs.location }}'))
     assert.ok(deploy.includes('skip_app_build: true'))
     assert.ok(deploy.includes('azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}'))
@@ -412,7 +411,9 @@ describe('an automatic run deploys the newest green main commit', () => {
     assert.match(guard, /permissions:\n {6}actions: read\n {6}contents: read\n {4}outputs:/u)
     // No skip output remains, so a later job runs exactly when the guard succeeds.
     assert.doesNotMatch(workflow(), /outputs\.deploy|steps\.tip/u)
-    for (const id of ['build', 'deploy']) assert.doesNotMatch(job(id), /^ {4}if:/mu)
+    // The build waits for a selected SHA, and the deploy waits for the build.
+    assert.match(job('build'), /^ {4}if: needs\.guard\.outputs\.sha != ''$/mu)
+    assert.doesNotMatch(job('deploy'), /^ {4}if:/mu)
   })
 
   test('the documented caller grants the token every permission the guard asks for', () => {
@@ -440,7 +441,7 @@ describe('the build never sees the deploy token', () => {
     assert.equal(envExpression('build', 'VITE_CLOUDFLARE_ANALYTICS_TOKEN'), 'inputs.analytics-token')
     assert.equal(envExpression('build', 'BUILD_COMMAND'), 'inputs.build-command')
     assert.ok(build.indexOf('"$BUILD_COMMAND"') < build.indexOf('actions/upload-artifact@'))
-    assert.match(build, /upload-artifact@[a-f0-9]{40} # v[\d.]+\n {8}with:\n {10}name: site\n {10}path: \$\{\{ needs\.config\.outputs\.app-location \}\}\n {10}if-no-files-found: error\n {10}retention-days: 1\n {10}overwrite: true\n/u)
+    assert.match(build, /upload-artifact@[a-f0-9]{40} # v[\d.]+\n {8}with:\n {10}name: site\n {10}path: \$\{\{ needs\.guard\.outputs\.app-location \}\}\n {10}if-no-files-found: error\n {10}retention-days: 1\n {10}overwrite: true\n/u)
   })
 
   test('catalog snapshot uses the selected deployment and precedes both build steps', () => {
@@ -449,7 +450,7 @@ describe('the build never sees the deploy token', () => {
     assert.ok(condition, 'the snapshot has a capability condition')
     for (const capability of ['true', 'false', undefined]) {
       assert.equal(expression(condition, {
-        needs: { config: { outputs: { 'has-catalog': capability } } },
+        needs: { guard: { outputs: { 'has-catalog': capability } } },
       }), capability === 'true')
     }
 
@@ -495,7 +496,7 @@ describe('the build never sees the deploy token', () => {
     assert.ok(condition, 'Chromium has a capability condition')
     for (const capability of ['true', 'false', undefined]) {
       assert.equal(expression(condition, {
-        needs: { config: { outputs: { 'has-catalog': capability } } },
+        needs: { guard: { outputs: { 'has-catalog': capability } } },
       }), capability === 'true')
     }
     const build = job('build')
@@ -552,25 +553,25 @@ describe('the build never sees the deploy token', () => {
     assert.ok(deploy.includes('persist-credentials: false'))
     assert.ok(deploy.includes('package-manager-cache: false'))
     assert.doesNotMatch(deploy, /cache: npm/u)
-    assert.match(deploy, /download-artifact@[a-f0-9]{40} # v[\d.]+\n {8}with:\n {10}name: site\n {10}path: \$\{\{ needs\.config\.outputs\.app-location \}\}\n/u)
+    assert.match(deploy, /download-artifact@[a-f0-9]{40} # v[\d.]+\n {8}with:\n {10}name: site\n {10}path: \$\{\{ needs\.guard\.outputs\.app-location \}\}\n/u)
     assert.ok(deploy.indexOf('actions/download-artifact@') < deploy.indexOf('Azure/static-web-apps-deploy@'))
   })
 
   test('the deploy job is the only one that reads a secret', () => {
-    for (const id of ['guard', 'config', 'build']) assert.doesNotMatch(job(id), /secrets\./u)
+    for (const id of ['guard', 'build']) assert.doesNotMatch(job(id), /secrets\./u)
     assert.equal(workflow().match(/secrets\./gu)?.length, 2)
     assert.equal(job('deploy').match(/secrets\./gu)?.length, 2)
   })
 
   test('only the job that reads the token runs in the production environment', () => {
     assert.match(job('deploy'), /^ {4}environment: production$/mu)
-    for (const id of ['guard', 'config', 'build']) assert.doesNotMatch(job(id), /environment:/u)
+    for (const id of ['guard', 'build']) assert.doesNotMatch(job(id), /environment:/u)
     assert.equal(workflow().match(/^\s+environment:/gmu)?.length, 1)
   })
 
   test('deploy job is the only job with environment production', () => {
     const ids = workflow().split('\njobs:\n')[1].match(/^ {2}[a-z][\w-]*(?=:$)/gmu).map((id) => id.trim())
-    assert.deepEqual(ids, ['guard', 'config', 'build', 'deploy'])
+    assert.deepEqual(ids, ['guard', 'build', 'deploy'])
     const withProduction = ids.filter((id) => /^ {4}environment: production$/mu.test(job(id)))
     assert.deepEqual(withProduction, ['deploy'])
   })
@@ -581,7 +582,7 @@ describe('the build never sees the deploy token', () => {
     assert.match(workflow(), /\n {4}secrets:\n {6}AZURE_STATIC_WEB_APPS_API_TOKEN:\n(?: {8}.+\n)* {8}required: false\n/u)
     assert.match(caller(), /\n {4}secrets:\n {6}AZURE_STATIC_WEB_APPS_API_TOKEN: \$\{\{ secrets\.AZURE_STATIC_WEB_APPS_API_TOKEN \}\}\n/u)
     assert.doesNotMatch(workflow(), /deploy-token/u)
-    for (const id of ['guard', 'config', 'build']) assert.doesNotMatch(job(id), /AZURE_STATIC_WEB_APPS_API_TOKEN/u)
+    for (const id of ['guard', 'build']) assert.doesNotMatch(job(id), /AZURE_STATIC_WEB_APPS_API_TOKEN/u)
     // The only-reader test above counts both secret references. These assertions name them.
     const deploy = job('deploy')
     assert.ok(deploy.includes('azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}'))

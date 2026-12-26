@@ -1,0 +1,64 @@
+name: site-checks
+description: Run the chosen checks of a site side by side, within the cores of the machine.
+
+# The calling job installs what the checks need first. The browser stage tests a build of the caller's. When that failed the
+# job is red already, and the other checks still run. The site's own scripts/side-by-side.mjs runs the list, prints each
+# check as a block and names every failure.
+
+inputs:
+  stages:
+    description: JSON array of the stages to run here, out of site, browser, sql, infra and audit
+    required: true
+  built:
+    description: Whether the build and the system packages of Chromium are there, without which the browser stage is left out
+    required: false
+    default: 'false'
+  has-theme:
+    description: Validated theme capability
+    required: false
+    default: 'false'
+  has-catalog:
+    description: Validated catalog capability
+    required: false
+    default: 'false'
+  analytics-token:
+    description: Fixture analytics token for the unit and browser tests, empty for a site without analytics
+    required: false
+    default: ''
+  bicep-file:
+    description: Bicep template that the infra stage compiles
+    required: false
+    default: infra/main.bicep
+  infra-params:
+    description: Validated JSON array of infrastructure params paths, for the infra stage
+    required: false
+    default: '[]'
+  chromium:
+    description: The `script` output of ci-chromium, which a catalog's unit tests wait for
+    required: false
+    default: ''
+  sql:
+    description: The `script` output of site-sql, for the sql stage
+    required: false
+    default: ''
+  sql-connection:
+    description: The `connection` output of site-sql, for the sql stage
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        STAGES: ${{ inputs.stages }}
+        BUILT: ${{ inputs.built }}
+        HAS_THEME: ${{ inputs.has-theme }}
+        HAS_CATALOG: ${{ inputs.has-catalog }}
+        ANALYTICS_TEST_TOKEN: ${{ inputs.analytics-token }}
+        BICEP_FILE: ${{ inputs.bicep-file }}
+        INFRA_PARAMS: ${{ inputs.infra-params }}
+        CHROMIUM: ${{ inputs.chromium }}
+        SQL: ${{ inputs.sql }}
+        SQL_CONNECTION: ${{ inputs.sql-connection }}
+      run: node "$GITHUB_ACTION_PATH/checks.mjs"

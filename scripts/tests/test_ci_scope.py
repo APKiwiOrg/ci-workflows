@@ -920,6 +920,25 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(result, scope.Scope(True, ["api", "unit"], "Full run: no base commit to compare", None))
 
 
+class RepositoryRulesTests(unittest.TestCase):
+    """This repository's own .github/ci-scope.txt."""
+
+    def test_a_change_of_a_site_action_runs_its_node_tests_beside_the_python_ones(self):
+        with open(os.path.join(ROOT, ".github", "ci-scope.txt"), encoding="utf-8") as handle:
+            rules = scope.parse_rules(handle.read())
+        actions = os.path.join(ROOT, ".github", "actions")
+        files = sorted("%s/%s" % (name, file) for name in os.listdir(actions) if name.startswith("site-")
+                       for file in os.listdir(os.path.join(actions, name)))
+        self.assertEqual(files, ["site-checks/action.yml", "site-checks/checks.mjs", "site-config/action.yml",
+                                 "site-config/validate.mjs", "site-sql/action.yml", "site-sql/sql.sh"])
+        for file in files:
+            with self.subTest(file=file):
+                full, segments, _ = scope.select(rules, [".github/actions/" + file])
+                self.assertEqual((full, segments), (False, ["actions", "workflows"]))
+        full, segments, _ = scope.select(rules, [".github/actions/ci-scope/scope.py"])
+        self.assertEqual((full, segments), (False, ["actions"]))
+
+
 class SharedImportTests(unittest.TestCase):
     def test_helper_comes_from_the_shared_folder_beside_the_action(self):
         self.assertEqual(os.path.dirname(os.path.abspath(scope.github_api.__file__)),

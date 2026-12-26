@@ -27,7 +27,7 @@ jobs:
     name: Refresh the catalog
     # Tested here as well as in the script, since a runner that starts only to skip is a billed minute.
     if: inputs.enabled && inputs.site-origin != ''
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       actions: write

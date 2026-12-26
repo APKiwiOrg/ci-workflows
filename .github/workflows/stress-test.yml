@@ -96,7 +96,7 @@ jobs:
           for class in $CLASSES; do
             name="CI_RUNNER_$(printf '%s' "$class" | tr '[:lower:]' '[:upper:]')"
             value=$(printenv "$name" || true)
-            if [ -z "$value" ] || [[ "$value" =~ ^ubuntu-[0-9]+\.[0-9]+(-arm)?$ ]]; then
+            if [ -z "$value" ] || [[ "$value" =~ ^ubuntu-(slim|[0-9]+\.[0-9]+(-arm)?)$ ]]; then
               continue
             fi
             if [[ ! "$value" =~ ^[a-z][a-z0-9-]*(/[a-z_]+=[A-Za-z0-9_.,-]+)+$ ]]; then

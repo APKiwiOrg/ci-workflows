@@ -3,7 +3,7 @@
 
 A full passing run leaves an artifact named ci-passed-full-TREE, where TREE is `git rev-parse HEAD^{tree}`.
 The tree counts as tested only when such an artifact is unexpired and the run that made it concluded
-`success`, ran the given workflow file on an event that tests this repository's own code (push,
+`success`, ran one of the given workflow files on an event that tests this repository's own code (push,
 pull_request, schedule, workflow_dispatch or merge_group), and belongs to this repository with its head in
 this repository too. A pull_request_target or workflow_run run executes in this repository while the code it
 tests can come from a fork, so it never vouches. A marker is uploaded before its run ends, so a run with no
@@ -18,8 +18,8 @@ pass uploads one, so a run still completing is failing. Each marker lookup reads
 more markers than the page holds means no reuse. Any other answer, and any error, means no reuse with the
 reason stated.
 
-Inputs come from the environment: CI_TESTED_TREE_WORKFLOW (the workflow file whose full run counts),
-CI_API_TOKEN and the runner's GITHUB_REPOSITORY, GITHUB_API_URL and GITHUB_OUTPUT. Outputs are appended to
+Inputs come from the environment: CI_TESTED_TREE_WORKFLOW (the workflow files whose full run counts, separated by
+whitespace, since a repository can have a second workflow with the same jobs for its nights), CI_API_TOKEN and the runner's GITHUB_REPOSITORY, GITHUB_API_URL and GITHUB_OUTPUT. Outputs are appended to
 GITHUB_OUTPUT as reuse, tree, reason and run-url. Python 3.8 or later, standard library only.
 """
 import datetime
@@ -28,7 +28,7 @@ import re
 import subprocess
 import sys
 import urllib.parse
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "_shared"))
 import github_api  # noqa: E402
@@ -63,10 +63,10 @@ def _marker_problem(artifact, name, now):
     return None
 
 
-def _origin_problem(run, repo, workflow):
-    """Why a run is not a run of the workflow on this repository's own code, or None when it is."""
-    if run.get("path") != workflow:
-        return "ran %s, not %s" % (run.get("path"), workflow)
+def _origin_problem(run, repo, workflows):
+    """Why a run is not a run of one of the workflows on this repository's own code, or None when it is."""
+    if run.get("path") not in workflows:
+        return "ran %s, not %s" % (run.get("path"), " or ".join(workflows))
     if (run.get("repository") or {}).get("full_name") != repo:
         return "belongs to another repository"
     if (run.get("head_repository") or {}).get("full_name") != repo:
@@ -76,13 +76,13 @@ def _origin_problem(run, repo, workflow):
     return None
 
 
-def _run_problem(run, repo, workflow):
-    """Why a run is not a full pass of the workflow in this repository, or None when it is."""
+def _run_problem(run, repo, workflows):
+    """Why a run is not a full pass of one of the workflows in this repository, or None when it is."""
     if run.get("conclusion") is None:
         return "has not finished"
     if run.get("conclusion") != "success":
         return "concluded %s" % run.get("conclusion")
-    return _origin_problem(run, repo, workflow)
+    return _origin_problem(run, repo, workflows)
 
 
 def _head_tree_problem(run, repo, tree, fetch):
@@ -116,8 +116,8 @@ def _artifacts(repo, name, fetch):
     return artifacts
 
 
-def newer_failure(repo, tree, workflow, since, fetch, now):
-    # type: (str, str, str, datetime.datetime, github_api.Fetch, datetime.datetime) -> Optional[str]
+def newer_failure(repo, tree, workflows, since, fetch, now):
+    # type: (str, str, Sequence[str], datetime.datetime, github_api.Fetch, datetime.datetime) -> Optional[str]
     """The reason a failed full run of the tree made at or after `since` stops reuse, or None. A failed
     marker with no readable creation time counts as newer. Raises on an API error."""
     name = FAILED_MARKER_PREFIX + tree
@@ -131,9 +131,9 @@ def newer_failure(repo, tree, workflow, since, fetch, now):
     candidates.sort(reverse=True)
     for _, run_id in candidates[:MAX_RUNS_CHECKED]:
         run = fetch("/repos/%s/actions/runs/%d" % (repo, run_id))
-        if _origin_problem(run, repo, workflow) is None:
+        if _origin_problem(run, repo, workflows) is None:
             return "Run %d failed %s in full on this tree after the pass: %s" % (
-                run_id, workflow, run.get("html_url") or "no link")
+                run_id, run.get("path"), run.get("html_url") or "no link")
     if len(candidates) > MAX_RUNS_CHECKED:
         return "More than %d newer failed full runs of this tree to check" % MAX_RUNS_CHECKED
     return None
@@ -146,7 +146,8 @@ def find_pass(repo, tree, workflow, fetch, now=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     if not isinstance(tree, str) or not _TREE.fullmatch(tree):
         return False, "No tree to look up", ""
-    if not workflow:
+    workflows = workflow.split()
+    if not workflows:
         return False, "No workflow file named", ""
     name = MARKER_PREFIX + tree
     try:
@@ -168,19 +169,19 @@ def find_pass(repo, tree, workflow, fetch, now=None):
         newest_problem = None
         for created, run_id in dated[:MAX_RUNS_CHECKED]:
             run = fetch("/repos/%s/actions/runs/%d" % (repo, run_id))
-            problem = _run_problem(run, repo, workflow)
+            problem = _run_problem(run, repo, workflows)
             if problem is None:
                 if run.get("event") in HEAD_TREE_EVENTS:
                     tree_problem = _head_tree_problem(run, repo, tree, fetch)
                     if tree_problem:
                         return False, "Marker from run %d %s" % (run_id, tree_problem), ""
-                failure = newer_failure(repo, tree, workflow, created, fetch, now)
+                failure = newer_failure(repo, tree, workflows, created, fetch, now)
                 if failure:
                     return False, failure, ""
                 url = run.get("html_url") or ""
-                return True, "Run %d passed %s in full on this tree" % (run_id, workflow), url
+                return True, "Run %d passed %s in full on this tree" % (run_id, run.get("path")), url
             newest_problem = newest_problem or "run %d %s" % (run_id, problem)
-        return False, "No full pass of %s for this tree: newest marker's %s" % (workflow, newest_problem), ""
+        return False, "No full pass of %s for this tree: newest marker's %s" % (" or ".join(workflows), newest_problem), ""
     except Exception as error:  # noqa: BLE001 Any doubt at all means the tree is retested.
         return False, "Marker lookup failed: %s" % error, ""
 

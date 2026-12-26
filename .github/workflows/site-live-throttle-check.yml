@@ -51,7 +51,7 @@ permissions: {}
 jobs:
   check:
     name: Forged X-Forwarded-For hits the throttle
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Probe the mode, then post sender-limit plus one enquiries in off mode

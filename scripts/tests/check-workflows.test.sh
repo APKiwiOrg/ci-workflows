@@ -41,8 +41,12 @@ sed 's/ubuntu-26.04/[self-hosted, linux]/' .github/workflows/ci.yml > .github/wo
 expect 1 'a self-hosted workflow job'
 rm .github/workflows/self.yml
 
+# GitHub gives the slim image no version, so it is the one hosted label without one.
+printf 'jobs:\n  test:\n    runs-on: ubuntu-slim\n' > .github/workflows/label.yml
+expect 0 'a job on ubuntu-slim'
+
 # A fleet label need not say self-hosted, so only a pinned hosted image or a checked class line passes.
-for label in light '[light]' ubuntu-latest 'machine/cpu=2/tenancy=spot' "\${{ inputs.runner }}" "\${{ inputs.runner || 'ubuntu-26.04' }}"; do
+for label in light '[light]' ubuntu-latest ubuntu-slim-arm ubuntu-slimmer 'machine/cpu=2/tenancy=spot' "\${{ inputs.runner }}" "\${{ inputs.runner || 'ubuntu-26.04' }}"; do
   printf 'jobs:\n  test:\n    runs-on: %s\n' "$label" > .github/workflows/label.yml
   expect 1 "a job on $label"
 done
@@ -56,9 +60,11 @@ class_workflow() {
 }
 class_workflow "\${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}"
 expect 0 'a class line with the runner check'
+class_workflow "\${{ vars.CI_RUNNER_BUILD || 'ubuntu-slim' }}"
+expect 0 'a class line that falls back to ubuntu-slim'
 printf 'jobs:\n  config:\n    uses: ./.github/workflows/site-config.yml\n  build:\n    needs: config\n    runs-on: %s\n' \
   "\${{ vars.CI_RUNNER_LIGHT || 'ubuntu-26.04' }}" > .github/workflows/class.yml
-expect 0 'a class line behind the site-config call'
+expect 1 'a class line behind a call of another workflow, with no runner check of its own'
 printf 'jobs:\n  build:\n    runs-on: %s\n' "\${{ vars.CI_RUNNER_BUILD || 'ubuntu-26.04' }}" > .github/workflows/class.yml
 expect 1 'a class line in a workflow without the runner check'
 for line in "\${{ vars.CI_RUNNER_FLEET || 'ubuntu-26.04' }}" "\${{ vars.CI_RUNNER_BUILD || 'ubuntu-latest' }}" \
