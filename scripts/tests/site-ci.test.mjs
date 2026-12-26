@@ -65,8 +65,8 @@ describe('every job is hardened', () => {
     assert.equal(new Set(pins.map((pin) => pin[2])).size, 1)
   })
 
-  test('the Scope job runs on the smallest hosted image and the test job reads the heavy class with its fallback', () => {
-    assert.match(job('scope'), /^ {4}runs-on: ubuntu-slim$/mu)
+  test('the Scope job reads the light class and the test job the heavy class, each with its hosted fallback', () => {
+    assert.match(job('scope'), /^ {4}runs-on: \$\{\{ vars\.CI_RUNNER_LIGHT \|\| 'ubuntu-slim' \}\}$/mu)
     assert.match(job('site'), /^ {4}runs-on: \$\{\{ vars\.CI_RUNNER_HEAVY \|\| 'ubuntu-26\.04' \}\}$/mu)
   })
 

@@ -1,4 +1,4 @@
-// Checks that every job on a caller's runner class waits for a runner check that covers its class, and runs that check.
+// Checks that every job on a caller's runner class starts with the runner check or waits for it, and runs that check.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -55,8 +55,9 @@ describe('runner classes', () => {
   })
 
   for (const { name, id, block, runnerClass, path } of classJobs) {
-    test(`${name} ${id} needs a job that runs the runner check`, () => {
+    test(`${name} ${id} starts with the runner check or needs a job that runs it`, () => {
       assert.ok(runnerClass, `${name} ${id} reads one class with a fallback`)
+      if (/^name: Check runners\n/u.test(jobSteps(path, id)[0])) return
       const { jobs } = workflows.find((workflow) => workflow.path === path)
       const checks = needs(block).filter((need) => checkStep.test(jobs[need] ?? ''))
       assert.ok(checks.length > 0, `${name} ${id} needs ${needs(block).join(', ') || 'nothing'}`)
@@ -82,17 +83,21 @@ describe('runner classes', () => {
     })
   }
 
-  test('each runner check names every class the jobs behind it read', () => {
+  test('each runner check names the class of its own job and of every job behind it', () => {
     let covered = 0
     for (const [name, checkJob] of checkers) {
       const path = join(folder, name)
       const classes = checkedClasses(path, checkJob)
-      for (const { id, runnerClass } of classJobs.filter((job) => job.path === path && needs(job.block).includes(checkJob))) {
+      for (const { id, runnerClass } of classJobs.filter((job) => job.path === path && (job.id === checkJob || needs(job.block).includes(checkJob)))) {
         assert.ok(classes.includes(runnerClass), `${name} ${checkJob} checks ${id}`)
         covered += 1
       }
     }
     assert.equal(covered, classJobs.length)
+  })
+
+  test('the deploy guard stays hosted, so the check comes before every runner a deploy uses', () => {
+    assert.match(jobBlock(join(folder, 'site-deploy.yml'), 'guard'), /^ {4}runs-on: ubuntu-slim$/mu)
   })
 
   test('each runner check runs the same script', () => {

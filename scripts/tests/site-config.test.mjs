@@ -151,7 +151,6 @@ describe('both site workflows read the config with the action', () => {
       assert.doesNotMatch(steps.slice(0, at).join(''), /npm ci|cache: npm/u)
       assert.doesNotMatch(readFileSync(path, 'utf8'), /node scripts\/site-config\.mjs/u)
       assert.match(jobBlock(path, jobId), /^ {6}contents: read$/mu)
-      assert.match(jobBlock(path, jobId), /^ {4}runs-on: ubuntu-slim$/mu)
     })
   }
 
