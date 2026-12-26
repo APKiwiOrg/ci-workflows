@@ -12,6 +12,9 @@ updates:
       - /.github/actions/ci-scope
       - /.github/actions/ci-secret-scan
       - /.github/actions/ci-tested-tree
+      - /.github/actions/site-checks
+      - /.github/actions/site-config
+      - /.github/actions/site-sql
     schedule:
       interval: weekly
     cooldown:

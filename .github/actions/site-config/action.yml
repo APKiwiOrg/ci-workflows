@@ -1,0 +1,40 @@
+name: site-config
+description: Validate the checkout's site config with its own CLI and pass on what the site has.
+
+# The calling job checks the site out and sets up the Node version of its .nvmrc first. Nothing is installed.
+
+outputs:
+  app-location:
+    description: Validated static build output folder
+    value: ${{ steps.config.outputs.app-location }}
+  has-form:
+    description: Validated form capability
+    value: ${{ steps.config.outputs.has-form }}
+  has-theme:
+    description: Validated theme capability
+    value: ${{ steps.config.outputs.has-theme }}
+  has-accounts:
+    description: Validated accounts capability
+    value: ${{ steps.config.outputs.has-accounts }}
+  has-catalog:
+    description: Validated catalog capability
+    value: ${{ steps.config.outputs.has-catalog }}
+  analytics:
+    description: Validated analytics provider
+    value: ${{ steps.config.outputs.analytics }}
+  infra-params:
+    description: Validated JSON array of infrastructure params paths
+    value: ${{ steps.config.outputs.infra-params }}
+
+runs:
+  using: composite
+  steps:
+    - id: config
+      shell: bash
+      run: |
+        if [ ! -f scripts/site-config.mjs ]; then
+          echo "Missing scripts/site-config.mjs. Site config is required." >&2
+          exit 1
+        fi
+        node scripts/site-config.mjs --github-output
+        node "$GITHUB_ACTION_PATH/validate.mjs"
