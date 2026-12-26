@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The commands of the site-sql action: start makes both servers in the background, wait ends when they answer, and look says
-# why SQL Server did not start or that its data had no room left.
+# The commands of the site-sql action: start makes both servers in the background, wait ends when they answer, look says
+# why SQL Server did not start or that its data had no room left, and stop gives back the memory they hold.
 set -euo pipefail
 
 folder=${RUNNER_TEMP:?}/site-sql
@@ -104,10 +104,15 @@ look() {
   fi
 }
 
+stop() {
+  docker rm --force --volumes accounts-sql media-blob
+}
+
 case "${1:-}" in
   start) start ;;
   servers) servers ;;
   wait) wait_for_servers ;;
   look) look ;;
-  *) echo 'Usage: sql.sh start | wait | look' >&2; exit 2 ;;
+  stop) stop ;;
+  *) echo 'Usage: sql.sh start | wait | look | stop' >&2; exit 2 ;;
 esac
