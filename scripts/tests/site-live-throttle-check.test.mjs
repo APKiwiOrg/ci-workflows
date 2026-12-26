@@ -332,7 +332,7 @@ describe('the workflow is a tokenless reusable check', () => {
   test('the token has no permissions and the job runs on the pinned hosted image', () => {
     assert.match(workflow(), /^permissions: \{\}$/mu)
     assert.equal(workflow().match(/permissions:/gu)?.length, 1)
-    assert.match(job(), /^ {4}runs-on: ubuntu-26\.04$/mu)
+    assert.match(job(), /^ {4}runs-on: ubuntu-slim$/mu)
     assert.match(job(), /^ {4}timeout-minutes: 5$/mu)
   })
 

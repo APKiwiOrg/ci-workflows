@@ -348,6 +348,40 @@ class NewerFailureTests(unittest.TestCase):
         self.assertIs(reuse, False)
 
 
+class TwoWorkflowTests(unittest.TestCase):
+    """A repository whose nights are a workflow of their own names both, and either one vouches or refuses."""
+
+    NIGHTLY = ".github/workflows/ci-nightly.yml"
+    OTHER = ".github/workflows/release.yml"
+    BOTH = WORKFLOW + "\n  " + NIGHTLY
+    PASS = artifact(run_id=101, created="2026-01-19T10:00:00Z")
+
+    def test_a_pass_of_either_workflow_is_reused(self):
+        for path in (WORKFLOW, self.NIGHTLY):
+            with self.subTest(path=path):
+                reuse, _, run_url = check(FakeFetch([self.PASS], [run(101, path=path)]), workflow=self.BOTH)
+                self.assertEqual((reuse, run_url), (True, RUN_URL % 101))
+
+    def test_a_pass_of_a_third_workflow_is_no_reuse(self):
+        reuse, reason, run_url = check(FakeFetch([self.PASS], [run(101, path=self.OTHER)]), workflow=self.BOTH)
+        self.assertEqual((reuse, run_url), (False, ""))
+        for path in (WORKFLOW, self.NIGHTLY, self.OTHER):
+            self.assertIn(path, reason)
+
+    def test_a_newer_failure_of_either_workflow_stops_reuse_of_the_others_pass(self):
+        for passing, failing in ((WORKFLOW, self.NIGHTLY), (self.NIGHTLY, WORKFLOW)):
+            with self.subTest(failing=failing):
+                runs = [run(101, path=passing), run(201, "failure", path=failing)]
+                reuse, reason, _ = check(FakeFetch([self.PASS], runs, failures=[failed(201)]), workflow=self.BOTH)
+                self.assertIs(reuse, False)
+                self.assertIn(RUN_URL % 201, reason)
+
+    def test_a_newer_failure_of_a_third_workflow_changes_nothing(self):
+        runs = [run(101), run(201, "failure", path=self.OTHER)]
+        reuse, _, _ = check(FakeFetch([self.PASS], runs, failures=[failed(201)]), workflow=self.BOTH)
+        self.assertIs(reuse, True)
+
+
 class OutputLinesTests(unittest.TestCase):
     def test_outputs_are_single_lines(self):
         lines = tested_tree.output_lines(False, TREE, "bad\nreason", "")

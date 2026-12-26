@@ -210,7 +210,7 @@ describe('the workflow is a read-only report', () => {
   test('the token reads contents only and the job runs on the pinned hosted image', () => {
     assert.match(workflow(), /^permissions: \{\}$/mu)
     assert.match(job(), /^ {4}permissions:\n {6}contents: read\n {4}\S/mu)
-    assert.match(job(), /^ {4}runs-on: ubuntu-26\.04$/mu)
+    assert.match(job(), /^ {4}runs-on: ubuntu-slim$/mu)
     assert.match(job(), /^ {4}timeout-minutes: \d+$/mu)
     assert.match(job(), /^ {10}persist-credentials: false$/mu)
   })

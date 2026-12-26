@@ -85,7 +85,7 @@ test('the reusable workflow passes inputs and caller credentials through env wit
   assert.match(workflow, /^ {6}site-origin:\n(?: {8}.+\n)* {8}type: string$/mu)
   assert.match(workflow, /^ {6}when-changed:\n(?: {8}.+\n)* {8}default: false\n {8}type: boolean$/mu)
   assert.match(job, /^ {4}if: inputs\.enabled && inputs\.site-origin != ''$/mu)
-  assert.match(job, /^ {4}runs-on: ubuntu-26\.04$/mu)
+  assert.match(job, /^ {4}runs-on: ubuntu-slim$/mu)
   assert.match(job, /^ {4}timeout-minutes: [1-9]\d*$/mu)
   assert.match(job, /^ {4}permissions:\n {6}actions: write$/mu)
   assert.doesNotMatch(job, /actions\/checkout|secrets\./u)
