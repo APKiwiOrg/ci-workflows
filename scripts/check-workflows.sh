@@ -4,8 +4,8 @@
 #      is public, so a pull request could run code on one, and the org's self-hosted runners are the dev Mac.
 #      A fleet label need not say self-hosted, so this is an allowlist. The one other form reads a runner class
 #      from the caller, exactly ${{ vars.CI_RUNNER_<CLASS> || '<image>' }}, and its workflow must hold the
-#      Check runners step or call site-config.yml, which holds it. An action runs on its caller's runner, so
-#      this reads workflows only.
+#      Check runners step. ubuntu-slim is the one image without a version, because GitHub gives it none. An
+#      action runs on its caller's runner, so this reads workflows only.
 #   2. Every third-party action and reusable workflow is pinned to a full commit SHA, in every workflow
 #      under .github/workflows and every action.yml or action.yaml under .github/actions. In a workflow a
 #      local `./` reference is exempt, since it is the same commit as the workflow.
@@ -19,11 +19,10 @@ has_unhosted() {
   awk -v file="$1" '
     function refuse(why) { printf "check-workflows: %s:%d: %s: %s\n", file, NR, why, $0 > "/dev/stderr"; bad = 1 }
     BEGIN {
-      image = "(ubuntu-[0-9]+\\.[0-9]+(-arm)?|windows-[0-9]+|macos-[0-9]+)"
+      image = "(ubuntu-slim|ubuntu-[0-9]+\\.[0-9]+(-arm)?|windows-[0-9]+|macos-[0-9]+)"
       class = "^\\$\\{\\{ vars\\.CI_RUNNER_(LIGHT|BUILD|DATABASE|HEAVY|LONG|DEPLOY|STRESS|GPU|WINDOWS|MACOS) \\|\\| \047" image "\047 \\}\\}$"
     }
     /^[[:space:]]*-[[:space:]]+name:[[:space:]]*["\047]?Check runners["\047]?[[:space:]]*$/ { checked = 1 }
-    /^[[:space:]]+uses:[[:space:]]*\.\/\.github\/workflows\/site-config\.yml[[:space:]]*$/ { checked = 1 }
     /^[[:space:]]*runs-on:/ {
       value = $0
       sub(/^[[:space:]]*runs-on:[[:space:]]*/, "", value)
@@ -34,7 +33,7 @@ has_unhosted() {
     }
     END {
       if (class_line && !checked) {
-        printf "check-workflows: %s:%d: a runner class needs a Check runners step or a site-config.yml call in the same workflow\n", file, class_line > "/dev/stderr"
+        printf "check-workflows: %s:%d: a runner class needs a Check runners step in the same workflow\n", file, class_line > "/dev/stderr"
         bad = 1
       }
       exit !bad

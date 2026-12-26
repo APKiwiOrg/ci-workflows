@@ -1,0 +1,24 @@
+name: site-sql
+description: Start SQL Server and the Azurite blob emulator for a site's SQL tests, in the background.
+
+# The action ends at once. What needs the servers first runs `bash "$SQL" wait`, with the `script` output in SQL. That ends
+# when both answer and prints nothing secret. The connection string is then in the `connection` file. After a failure
+# `bash "$SQL" look` prints the state of the server and the end of its log.
+
+outputs:
+  script:
+    description: Path of the script with the commands `wait` and `look`
+    value: ${{ steps.start.outputs.script }}
+  connection:
+    description: Path of the file that holds the connection string of SQL Server, readable by this user alone
+    value: ${{ steps.start.outputs.connection }}
+
+runs:
+  using: composite
+  steps:
+    - id: start
+      shell: bash
+      run: |
+        bash "$GITHUB_ACTION_PATH/sql.sh" start
+        echo "script=$GITHUB_ACTION_PATH/sql.sh" >> "$GITHUB_OUTPUT"
+        echo "connection=$RUNNER_TEMP/site-sql/connection" >> "$GITHUB_OUTPUT"
