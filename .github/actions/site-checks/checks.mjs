@@ -6,8 +6,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const npm = (...args) => ({ command: 'npm', args })
 const runs = (...args) => ({ exec }) => exec(npm(...args))
-// Vitest reads this ahead of its config, whose number suits a machine that the suite has to itself.
-const workers = (cores) => ({ VITEST_MAX_WORKERS: String(cores) })
+// Ahead of the number in the config, which suits a machine that the suite has to itself. An option and not
+// VITEST_MAX_WORKERS, which would also reach every Vitest that a test starts.
+const workers = (cores) => ['--', `--maxWorkers=${cores}`]
 
 /** How many cores each kind of step takes. A step counts what it really starts, or the steps beside it starve and run into their time limits. */
 function shares(cores) {
@@ -72,11 +73,11 @@ function siteSteps({ root, env, scripts, share }) {
     ...(drawsCards ? [{ name: 'browser packages', seconds: 20, cores: 0, leastCores: 0, run: ({ exec }) => exec({ command: 'sh', args: [env.CHROMIUM, 'wait'] }) }] : []),
     {
       name: 'unit', needs: drawsCards ? ['browser packages'] : [], seconds: 35, ...share.suite,
-      run: ({ exec, cores }) => exec({ ...npm('test'), env: { VITE_CLOUDFLARE_ANALYTICS_TOKEN: env.ANALYTICS_TEST_TOKEN, ...workers(cores) } }),
+      run: ({ exec, cores }) => exec({ ...npm('test', ...workers(cores)), env: { VITE_CLOUDFLARE_ANALYTICS_TOKEN: env.ANALYTICS_TEST_TOKEN } }),
     },
     ...(existsSync(join(root, 'api')) ? [
       { name: 'api types', seconds: 15, ...share.single, run: runs('run', 'typecheck', '--prefix', 'api') },
-      { name: 'api unit', seconds: 12, ...share.suite, run: ({ exec, cores }) => exec({ ...npm('test', '--prefix', 'api'), env: workers(cores) }) },
+      { name: 'api unit', seconds: 12, ...share.suite, run: ({ exec, cores }) => exec(npm('test', '--prefix', 'api', ...workers(cores))) },
     ] : []),
     ...(env.HAS_THEME === 'true' ? [{ name: 'theme', run: runs('run', 'check:theme') }] : []),
     // A package of its own with its own lockfile, which the weekly import runs.

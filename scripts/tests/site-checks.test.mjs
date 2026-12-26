@@ -16,8 +16,8 @@ const apart = { typegen: 'react-router typegen', prelint: 'react-router typegen'
 // Each records its call with what it got through env, and fails when the call is one of $FAILING.
 const bin = stubFolder(Object.fromEntries(['npm', 'sh', 'docker'].map((name) => [name, [
   '#!/bin/bash',
-  `printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "${name} $*" "\${VITE_CLOUDFLARE_ANALYTICS_TOKEN-unset}" "\${E2E_WORKERS-unset}" \\`,
-  '  "${ACCOUNTS_SQL_TEST_SERVER-unset}" "${MEDIA_BLOB_TEST_CONNECTION-unset}" "${VITEST_MAX_WORKERS-unset}" >> "$CALLS"',
+  `printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "${name} $*" "\${VITE_CLOUDFLARE_ANALYTICS_TOKEN-unset}" "\${E2E_WORKERS-unset}" \\`,
+  '  "${ACCOUNTS_SQL_TEST_SERVER-unset}" "${MEDIA_BLOB_TEST_CONNECTION-unset}" >> "$CALLS"',
   `while IFS= read -r call; do [ "$call" != "${name} $*" ] || exit 1; done <<< "$FAILING"`,
 ]])))
 
@@ -59,8 +59,10 @@ function runChecks({
 }
 
 const siteNames = ['lint and types', 'unit', 'api types', 'api unit', 'theme', 'importer', 'shell tests']
+const unitCall = 'npm test -- --maxWorkers=4'
+const apiUnitCall = 'npm test --prefix api -- --maxWorkers=4'
 const siteCalls = [
-  'npm run lint', 'npm run typecheck', 'npm test', 'npm run typecheck --prefix api', 'npm test --prefix api', 'npm run check:theme',
+  'npm run lint', 'npm run typecheck', unitCall, 'npm run typecheck --prefix api', apiUnitCall, 'npm run check:theme',
   // Site issue 96: the importer installs with scripts off before its tests run.
   'npm ci --prefix importer --ignore-scripts', 'npm test --prefix importer',
   'sh scripts/tests/a.test.sh', 'sh scripts/tests/b.test.sh',
@@ -106,7 +108,7 @@ describe('each stage brings its own steps', () => {
   })
 
   for (const [label, options, names, calls] of [
-    ['without an api', { packages: ['importer'] }, ['api types', 'api unit'], / --prefix api$/u],
+    ['without an api', { packages: ['importer'] }, ['api types', 'api unit'], / --prefix api\b/u],
     ['without an importer', { packages: ['api'] }, ['importer'], / --prefix importer/u],
     ['with an importer folder that is no package', { packages: ['api'], files: { 'importer/notes.md': '' } }, ['importer'], / --prefix importer/u],
     ['without a theme', { theme: 'false' }, ['theme'], /check:theme$/u],
@@ -131,7 +133,7 @@ describe('each stage brings its own steps', () => {
     assert.deepEqual(result.names, ['lint and types', 'browser packages', ...siteNames.slice(1)])
     assert.deepEqual(result.step('unit').needs, ['browser packages'])
     assert.ok(result.calls.includes('sh /action/chromium.sh wait'))
-    assert.ok(result.calls.indexOf('sh /action/chromium.sh wait') < result.calls.indexOf('npm test'))
+    assert.ok(result.calls.indexOf('sh /action/chromium.sh wait') < result.calls.indexOf(unitCall))
     const without = runChecks()
     assert.deepEqual(without.step('unit').needs, [])
     assert.ok(!without.calls.some((call) => call.includes('chromium')))
@@ -141,7 +143,7 @@ describe('each stage brings its own steps', () => {
     const result = runChecks({ catalog: 'true', failing: ['sh /action/chromium.sh wait'] })
     assert.equal(result.status, 1)
     assert.deepEqual(result.failed, ['browser packages', 'unit'])
-    assert.ok(!result.calls.includes('npm test'))
+    assert.ok(!result.calls.some((call) => call.startsWith('npm test -- ')))
   })
 
   test('the wait for the system packages takes no core, so it never holds the unit tests back', () => {
@@ -149,12 +151,11 @@ describe('each stage brings its own steps', () => {
     assert.deepEqual([step('browser packages').cores, step('browser packages').leastCores], [0, 0])
   })
 
+  // As an option, since the tests of a site start a Vitest of their own that a variable would reach too.
   test('each unit suite starts a worker for each core it was given', () => {
-    for (const [env, workers] of [[{}, '4'], [{ STUB_GRANT: '2' }, '2']]) {
-      const { lines } = runChecks({ env })
-      const told = Object.fromEntries(lines.map((line) => [line[0], line.at(-1)]))
-      assert.deepEqual([told['npm test'], told['npm test --prefix api']], [workers, workers])
-      assert.deepEqual(Object.keys(told).filter((call) => told[call] !== 'unset'), ['npm test', 'npm test --prefix api'])
+    for (const [env, workers] of [[{}, 4], [{ STUB_GRANT: '2' }, 2]]) {
+      const { calls } = runChecks({ env })
+      assert.deepEqual(calls.filter((call) => call.includes('--maxWorkers')), [`npm test -- --maxWorkers=${workers}`, `npm test --prefix api -- --maxWorkers=${workers}`])
     }
   })
 
@@ -202,7 +203,7 @@ describe('lint and types', () => {
 
 describe('one failure never hides another', () => {
   test('every check still runs and each failed one is named', () => {
-    const result = runChecks({ failing: ['npm run lint', 'npm test --prefix api', 'npm test --prefix importer', 'sh scripts/tests/a.test.sh'] })
+    const result = runChecks({ failing: ['npm run lint', apiUnitCall, 'npm test --prefix importer', 'sh scripts/tests/a.test.sh'] })
     assert.equal(result.status, 1)
     assert.deepEqual(result.calls, siteCalls)
     assert.deepEqual(result.failed, ['lint and types', 'api unit', 'importer', 'shell tests'])
@@ -222,7 +223,7 @@ describe('the browser stage', () => {
     for (const [env, workers] of [[{}, '16'], [{ STUB_GRANT: '7' }, '7']]) {
       const result = runChecks({ stages: ['browser'], env })
       assert.equal(result.status, 0, result.stderr)
-      assert.deepEqual(result.lines, [['npm run test:e2e', 'fixture', workers, 'unset', 'unset', 'unset']])
+      assert.deepEqual(result.lines, [['npm run test:e2e', 'fixture', workers, 'unset', 'unset']])
     }
   })
 
@@ -258,7 +259,7 @@ describe('the browser stage', () => {
   test('the analytics token reaches the unit and browser tests and nothing else', () => {
     const { lines } = runChecks({ stages: ['site', 'browser', 'sql', 'audit'] })
     assert.deepEqual(lines.filter(([, token]) => token !== 'unset').map(([call, token]) => [call, token]), [
-      ['npm test', 'fixture'], ['npm run test:e2e', 'fixture'],
+      [unitCall, 'fixture'], ['npm run test:e2e', 'fixture'],
     ])
   })
 })
@@ -359,7 +360,7 @@ describe('the sql stage', () => {
   test('waits for the servers and hands the suite the connection and the emulator shorthand', () => {
     const result = runChecks({ stages: ['sql'] })
     assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(result.lines, [[suite, 'unset', 'unset', connection, 'UseDevelopmentStorage=true', 'unset']])
+    assert.deepEqual(result.lines, [[suite, 'unset', 'unset', connection, 'UseDevelopmentStorage=true']])
     // UseDevelopmentStorage=true is the only storage setting, so no emulator key is written anywhere.
     for (const path of [sqlScript, checksScript]) assert.doesNotMatch(readFileSync(path, 'utf8'), /AccountKey|Eby8vdM02/u)
   })

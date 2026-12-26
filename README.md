@@ -288,7 +288,8 @@ The [site-checks](#site-checks) action holds the list of checks. It hands them t
 `scripts/side-by-side.mjs`, which runs beside each other what the machine has cores and memory for. A machine with fewer than
 eight cores runs the large ones one after another. A larger one runs the checks beside each other first and then the browser
 tests alone, on all of its cores. Each step counts the cores it really fills, because checks that starve each other run into
-their time limits. A unit suite starts as many workers as it got cores, through `VITEST_MAX_WORKERS`. One failure never hides
+their time limits. A unit suite starts as many workers as it got cores, through the option `--maxWorkers`, so the `test` scripts
+of a site and its api have to be `vitest run`. One failure never hides
 another, and the run summary has the time of each check.
 
 `lint` and `typecheck` often both generate route types into one folder, and then they cannot run beside each other. They
