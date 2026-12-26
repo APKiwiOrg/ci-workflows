@@ -72,6 +72,14 @@ def needs(**results):
                        for name, result in results.items()})
 
 
+def context(*masked, **outcomes):
+    """The steps context. A step id in masked failed under continue-on-error."""
+    return json.dumps({name.replace("_", "-"): {
+        "outputs": {}, "outcome": outcome,
+        "conclusion": "success" if name.replace("_", "-") in masked else outcome}
+        for name, outcome in outcomes.items()})
+
+
 class VerdictTests(unittest.TestCase):
     def test_all_success_passes(self):
         self.assertEqual(finish.verdict(needs(scope="success", build="success"), set()), (True, []))
@@ -1362,6 +1370,254 @@ class FinishTests(unittest.TestCase):
     def test_malformed_segments_give_no_detail(self):
         outcome = finish.finish(settings(CI_FINISH_SEGMENTS="unit"), FakeFetch(JOBS, ARTIFACTS), good_tree, NOW)
         self.assertIn("| Test\\: api | \u26AA Skipped |  |  |\n", outcome.summary)
+
+
+def one_job(steps, status="success", **overrides):
+    """The environment of a workflow whose only job is CI passed."""
+    env = {"CI_FINISH_NEEDS": "{}", "CI_FINISH_ALLOW_SKIPPED": "", "CI_FINISH_STEPS": steps,
+           "CI_FINISH_JOB_STATUS": status}
+    env.update(overrides)
+    return settings(**env)
+
+
+def full_job(steps, status="success", **overrides):
+    return one_job(steps, status, CI_FINISH_FULL="true", CI_FINISH_SEGMENTS='["api","unit"]', **overrides)
+
+
+def run_one_job(env, steps=(), fetch=None):
+    """Finish a run whose jobs API lists only the finishing job, with these steps."""
+    jobs = [own_job(started="2026-01-20T11:58:00Z", steps=list(steps))]
+    return finish.finish(env, fetch or FakeFetch(jobs, ARTIFACTS), good_tree, NOW)
+
+
+class StepVerdictTests(unittest.TestCase):
+    def test_empty_or_blank_steps_change_nothing(self):
+        failed = needs(scope="success", test_unit="failure", test_api="skipped")
+        scenarios = (
+            ("partial pass", settings(), JOBS),
+            ("partial failure", settings(CI_FINISH_NEEDS=failed), JOBS),
+            ("full pass", settings(CI_FINISH_FULL="true", CI_FINISH_NEEDS=needs(scope="success")), FULL_JOBS),
+            ("full failure", settings(CI_FINISH_FULL="true", CI_FINISH_NEEDS=failed), JOBS),
+            ("api down", settings(), None),
+            ("needs names nothing", settings(CI_FINISH_NEEDS="{}"), JOBS),
+            ("needs unreadable", settings(CI_FINISH_NEEDS="{"), JOBS),
+        )
+        for label, env, jobs in scenarios:
+            expected_fetch = mock.Mock(side_effect=FakeFetch(jobs, ARTIFACTS))
+            expected = finish.finish(env, expected_fetch, good_tree, NOW)
+            for blank in ("", "  ", "\n\t"):
+                with self.subTest(label, blank=blank):
+                    fetch = mock.Mock(side_effect=FakeFetch(jobs, ARTIFACTS))
+                    given = dict(env, CI_FINISH_STEPS=blank, CI_FINISH_JOB_STATUS="failure")
+                    self.assertEqual(finish.finish(given, fetch, good_tree, NOW), expected)
+                    self.assertEqual(fetch.call_args_list, expected_fetch.call_args_list)
+
+    def test_steps_that_are_not_a_json_object_fail(self):
+        for text in ("{", "[]", "null", '"success"', "7", "not json"):
+            with self.subTest(text=text):
+                outcome = run_one_job(one_job(text, CI_FINISH_NEEDS=needs(scope="success")))
+                self.assertEqual((outcome.passed, outcome.problems), (False, ["steps input is not a JSON object"]))
+
+    def test_step_entry_without_a_readable_outcome_fails(self):
+        for entry in ('"success"', "{}", '{"conclusion": "success"}', '{"outcome": "neutral"}',
+                      '{"outcome": null}', '{"outcome": ["success"]}'):
+            with self.subTest(entry=entry):
+                outcome = run_one_job(one_job('{"secrets": %s}' % entry))
+                self.assertEqual((outcome.passed, outcome.problems), (False, ["secrets: no recognised outcome"]))
+
+    def test_control_successful_steps_pass(self):
+        outcome = run_one_job(one_job(context(secrets="success", test_unit="success")))
+        self.assertEqual((outcome.passed, outcome.problems), (True, []))
+
+    def test_failed_or_cancelled_step_fails(self):
+        for result in ("failure", "cancelled"):
+            with self.subTest(result=result):
+                outcome = run_one_job(one_job(context(secrets=result, test_unit="success"), result))
+                self.assertEqual((outcome.passed, outcome.problems), (False, ["secrets: %s" % result]))
+
+    def test_outcome_counts_so_continue_on_error_cannot_hide_a_failure(self):
+        outcome = run_one_job(one_job(context("secrets", secrets="failure")))
+        self.assertEqual((outcome.passed, outcome.problems), (False, ["secrets: failure"]))
+
+    def test_skipped_step_follows_the_allow_lists_and_the_full_run_rule(self):
+        cases = (
+            ("unlisted, partial", one_job, "", "", ["test-api: skipped"]),
+            ("unlisted, full", full_job, "", "", ["test-api: skipped"]),
+            ("segment list, partial", one_job, "test-api", "", []),
+            ("segment list, full", full_job, "test-api", "", ["test-api was skipped on a full run"]),
+            ("always list, partial", one_job, "", "test-api", []),
+            ("always list, full", full_job, "", "test-api", []),
+            ("both lists, full", full_job, "test-api", "test-api", ["test-api was skipped on a full run"]),
+        )
+        for label, env, allowed, always, problems in cases:
+            with self.subTest(label):
+                outcome = run_one_job(env(context(test_api="skipped"), CI_FINISH_ALLOW_SKIPPED=allowed,
+                                          CI_FINISH_ALLOW_SKIPPED_ALWAYS=always))
+                self.assertEqual((outcome.passed, outcome.problems), (not problems, problems))
+
+    def test_id_in_both_needs_and_steps_fails_and_is_named(self):
+        env = one_job(context(test_unit="success"), CI_FINISH_NEEDS=needs(test_unit="success"))
+        outcome = run_one_job(env)
+        self.assertIs(outcome.passed, False)
+        self.assertEqual(len(outcome.problems), 1)
+        self.assertTrue(outcome.problems[0].startswith("test-unit is in both needs and steps"))
+
+    def test_needs_may_be_empty_only_when_something_is_named(self):
+        self.assertIs(run_one_job(one_job(context(secrets="success"))).passed, True)
+        self.assertIs(run_one_job(one_job("{}", CI_FINISH_NEEDS=needs(scope="success"))).passed, True)
+        outcome = run_one_job(one_job("{}"))
+        self.assertEqual((outcome.passed, outcome.problems), (False, ["needs and steps inputs name nothing"]))
+
+    def test_needs_must_still_be_an_object(self):
+        for text in ("", "null", "[]", "{"):
+            with self.subTest(text=text):
+                outcome = run_one_job(one_job(context(secrets="success"), CI_FINISH_NEEDS=text))
+                self.assertEqual((outcome.passed, outcome.problems), (False, ["needs input is not a JSON object"]))
+
+    def test_full_run_with_a_failed_step_uploads_the_failed_marker(self):
+        for masked in ((), ("secrets",)):
+            with self.subTest(masked=masked):
+                env = full_job(context(*masked, secrets="failure"), "success" if masked else "failure")
+                outcome = run_one_job(env)
+                self.assertEqual((outcome.upload, outcome.artifact), (True, "ci-failed-full-" + TREE))
+
+    def test_control_full_run_with_passing_steps_uploads_the_passed_marker(self):
+        outcome = run_one_job(full_job(context(secrets="success")))
+        self.assertEqual((outcome.passed, outcome.artifact), (True, "ci-passed-full-" + TREE))
+
+    def test_full_run_with_only_a_cancelled_step_uploads_no_marker(self):
+        outcome = run_one_job(full_job(context(secrets="cancelled"), "cancelled"))
+        self.assertEqual((outcome.passed, outcome.upload), (False, False))
+
+    def test_partial_run_with_a_failed_step_uploads_nothing(self):
+        outcome = run_one_job(one_job(context(secrets="failure"), "failure"))
+        self.assertEqual((outcome.passed, outcome.upload), (False, False))
+
+
+class JobStatusTests(unittest.TestCase):
+    def test_failure_no_step_explains_names_a_step_without_an_id(self):
+        for steps in (context(secrets="success"), context("secrets", secrets="failure"),
+                      context(secrets="cancelled")):
+            with self.subTest(steps=steps):
+                outcome = run_one_job(one_job(steps, "failure"))
+                self.assertIs(outcome.passed, False)
+                self.assertIn("job status is failure and no step with an id explains it, so a step without an "
+                              "id failed. Look at the job log.", outcome.problems)
+
+    def test_failure_a_named_step_explains_adds_no_problem(self):
+        outcome = run_one_job(one_job(context(secrets="failure"), "failure"))
+        self.assertEqual(outcome.problems, ["secrets: failure"])
+
+    def test_other_status_than_success_fails(self):
+        for status in ("cancelled", "", "skipped"):
+            with self.subTest(status=status):
+                outcome = run_one_job(one_job(context(secrets="success", docs="skipped"), status,
+                                              CI_FINISH_ALLOW_SKIPPED_ALWAYS="docs"))
+                self.assertIs(outcome.passed, False)
+                self.assertEqual(outcome.problems, [
+                    "job status is %s and no step with an id explains it. Look at the job log for a step "
+                    "without an id." % (status or "unknown")])
+
+    def test_status_withholds_the_passed_marker_and_only_failure_marks_a_failure(self):
+        for status, artifact in (("failure", "ci-failed-full-" + TREE), ("cancelled", ""), ("", "")):
+            with self.subTest(status=status):
+                outcome = run_one_job(full_job(context(secrets="success"), status))
+                self.assertEqual((outcome.passed, outcome.artifact), (False, artifact))
+
+
+class OwnStepRowsTests(unittest.TestCase):
+    def table_of(self, outcome):
+        return outcome.summary.split("| --- | --- | --- | --- |\n", 1)[1].split("\n\n", 1)[0].split("\n")
+
+    def test_own_stage_steps_get_rows_between_other_jobs_and_the_verdict(self):
+        steps = [step("Set up job"), step("Run actions/checkout"), step("Scope"), step("Test: unit"),
+                 step("Test: api", "skipped"), step("Run finish"), step("CI passed", None),
+                 step("Test: sql", "failure")]
+        jobs = [job("Build"), own_job(started="2026-01-20T11:59:58Z", steps=steps)]
+        env = one_job(context(scope="success", test_unit="success", test_api="skipped", test_sql="failure"),
+                      "failure", CI_FINISH_NEEDS=needs(build="success"), CI_FINISH_ALLOW_SKIPPED="test-api")
+        outcome = finish.finish(env, FakeFetch(jobs, ARTIFACTS), good_tree, NOW)
+        self.assertEqual(self.table_of(outcome), [
+            "| Build | \u2705 Passed | 52 s |  |",
+            "| Scope | \u2705 Passed | 30 s | 1 file changed\\. Segments\\: unit |",
+            "| Test\\: unit | \u2705 Passed | 30 s |  |",
+            "| Test\\: api | \u26AA Skipped |  | Not affected by this change |",
+            "| Test\\: sql | \U0001F534 Failed | 30 s |  |",
+            "| CI passed | \U0001F534 Failed | 2 s |  |",
+        ])
+        self.assertIn("Ran 2 of 3 test segments.\n", outcome.summary)
+
+    def test_step_the_api_has_not_finished_is_passed_when_everything_succeeded(self):
+        outcome = run_one_job(one_job(context(test_unit="success")), [step("Test: unit", None)])
+        self.assertEqual(self.table_of(outcome)[0], "| Test\\: unit | \u2705 Passed |  |  |")
+        self.assertIn("Ran 1 of 1 test segment.\n", outcome.summary)
+
+    def test_step_the_api_has_not_finished_is_not_reported_otherwise(self):
+        cases = (
+            ("a failed step", one_job(context(test_unit="success", lint="failure"), "failure")),
+            ("a skipped step", one_job(context(test_unit="success", lint="skipped"),
+                                       CI_FINISH_ALLOW_SKIPPED_ALWAYS="lint")),
+            ("a failed job", one_job(context(test_unit="success"), "failure")),
+        )
+        steps = [step("Test: api"), step("Test: unit", None)]
+        for label, env in cases:
+            with self.subTest(label):
+                outcome = run_one_job(env, steps)
+                self.assertIn("| Test\\: unit | \u2754 Not reported |  |  |\n", outcome.summary)
+                self.assertIn("Ran 1 of 2 test segments, 1 not reported.\n", outcome.summary)
+                self.assertNotIn("Running", outcome.summary)
+
+    def test_failure_under_continue_on_error_gets_a_row_of_its_own(self):
+        env = one_job(context("test-unit", test_unit="failure"))
+        outcome = run_one_job(env, [step("Test: unit")])
+        self.assertEqual(self.table_of(outcome)[:2], [
+            "| Test\\: unit | \u2705 Passed | 30 s |  |",
+            "| test\\-unit | \U0001F534 Failed |  | Failed under continue\\-on\\-error |",
+        ])
+
+    def check_id_rows(self, outcome):
+        self.assertEqual(self.table_of(outcome)[:2], [
+            "| secrets | \u2705 Passed |  |  |",
+            "| test\\-unit | \U0001F534 Failed |  |  |",
+        ])
+
+    def test_one_row_per_step_id_when_the_jobs_api_is_down(self):
+        env = one_job(context("test-unit", secrets="success", test_unit="failure"))
+        self.check_id_rows(run_one_job(env, fetch=FakeFetch(artifacts=ARTIFACTS)))
+
+    def test_one_row_per_step_id_when_the_api_lists_no_own_steps(self):
+        env = one_job(context(secrets="success", test_unit="failure"), "failure")
+        self.check_id_rows(run_one_job(env))
+
+    def test_one_row_per_step_id_when_the_own_job_is_not_identified(self):
+        env = one_job(context(secrets="success", test_unit="failure"), "failure", CI_FINISH_CHECK_RUN_ID="")
+        outcome = finish.finish(env, FakeFetch([], ARTIFACTS), good_tree, NOW)
+        self.check_id_rows(outcome)
+
+    def test_full_audit_leaves_out_the_finishing_job_and_its_steps(self):
+        steps = [step("Test: unit"), step("Test: api", None)]
+        outcome = run_one_job(full_job(context(test_unit="success")), steps)
+        self.assertEqual((outcome.passed, outcome.problems), (True, []))
+
+    def test_full_audit_still_covers_other_jobs(self):
+        jobs = [job("lint", None), own_job(steps=[step("Test: unit")])]
+        outcome = finish.finish(full_job(context(test_unit="success")), FakeFetch(jobs, ARTIFACTS), good_tree, NOW)
+        self.assertEqual((outcome.passed, outcome.problems),
+                         (False, ["lint has not finished and needs does not wait for it"]))
+
+
+class ActionWiringTests(unittest.TestCase):
+    def test_action_passes_the_steps_input_and_the_job_status_to_the_script(self):
+        with open(os.path.join(ACTIONS, "ci-finish", "action.yml"), encoding="utf-8") as handle:
+            text = handle.read()
+        declared = text.split("\ninputs:\n", 1)[1].split("\nruns:\n", 1)[0]
+        block = declared.split("\n  steps:\n", 1)[1].split("\n  allow-skipped:\n", 1)[0]
+        self.assertIn("required: false", block)
+        self.assertIn("default: ''", block)
+        # An expression in action metadata text is evaluated where the steps context does not exist.
+        self.assertNotIn("${{", block)
+        self.assertIn("        CI_FINISH_STEPS: ${{ inputs.steps }}\n", text)
+        self.assertIn("        CI_FINISH_JOB_STATUS: ${{ job.status }}\n", text)
 
 
 class ScriptProcessTests(unittest.TestCase):

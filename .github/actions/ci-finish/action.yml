@@ -2,27 +2,37 @@ name: ci-finish
 description: Give a CI run one verdict and one summary, and mark the tree after a full run.
 
 # Runs as the last job under `if: always()`. Its needs must include each job that can run before the
-# verdict. A full run requires every other API job to have completed with success or an exact-name skip
-# exception. A full re-run must account for every job name from attempt one. An incomplete audit fails a full run. A partial run adds only established failures to the
-# needs verdict, including failures read before an API error. Only a full passing run whose audit and
-# summary completed and whose tree is readable uploads ci-passed-full-TREE. A full run with a failed job in needs uploads
-# ci-failed-full-TREE. The calling job checks the repository out and grants `actions: read`.
+# verdict. Checks that run as steps of that job count through the `steps` input, by step id, and the job status
+# covers steps without one. A full run requires every other API job to have completed with success or an
+# exact-name skip exception. A full re-run must account for every job name from attempt one. An incomplete audit
+# fails a full run. A partial run adds only established failures to the needs and steps verdict, including
+# failures read before an API error. Only a full passing run whose audit and summary completed and whose tree is
+# readable uploads ci-passed-full-TREE. A full run with a failed job in needs, a failed step or a failed job
+# status with `steps` uploads ci-failed-full-TREE. The calling job checks the repository out and grants
+# `actions: read`.
 
 inputs:
   needs:
     description: The calling job's toJSON(needs)
     required: true
+  steps:
+    description: >-
+      The calling job's toJSON(steps), when checks run as steps of that job. Each step id counts like a job
+      in needs, by its outcome, and needs may then be an empty object. Empty changes nothing.
+    required: false
+    default: ''
   allow-skipped:
     description: >-
-      Only IDs of direct jobs in needs that may skip on partial runs. IDs match [A-Za-z_][A-Za-z0-9_-]*.
-      Separate them with spaces or commas, or use a JSON array of IDs. This list applies only to needs.
-      A listed job that skips on a full run fails the verdict.
+      Only IDs of direct jobs in needs, or of steps in steps, that may skip on partial runs.
+      IDs match [A-Za-z_][A-Za-z0-9_-]*.
+      Separate them with spaces or commas, or use a JSON array of IDs. This list does not apply to API names.
+      A listed job or step that skips on a full run fails the verdict.
     required: false
     default: ''
   allow-skipped-always:
     description: >-
       Only jobs that do not test. Use space- or comma-separated IDs matching [A-Za-z_][A-Za-z0-9_-]*,
-      or a JSON array of strings. Use direct IDs for needs and exact API names for the full-run audit.
+      or a JSON array of strings. Use direct IDs for needs and steps and exact API names for the full-run audit.
       A nested job needs its exact API name, including the caller prefix.
     required: false
     default: ''
@@ -68,6 +78,8 @@ runs:
         CI_FINISH_SCOPE_REASON: ${{ inputs.scope-reason }}
         CI_FINISH_TITLE: ${{ inputs.title }}
         CI_FINISH_CHECK_RUN_ID: ${{ job.check_run_id }}
+        CI_FINISH_STEPS: ${{ inputs.steps }}
+        CI_FINISH_JOB_STATUS: ${{ job.status }}
         CI_API_TOKEN: ${{ inputs.token }}
       run: python3 "$GITHUB_ACTION_PATH/finish.py"
     - if: steps.finish.outputs.upload == 'true'
