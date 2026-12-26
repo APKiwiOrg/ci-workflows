@@ -215,7 +215,7 @@ jobs:
       - name: Validate site config
         id: config
         if: steps.ci.outputs.sha != ''
-        uses: APKiwiOrg/ci-workflows/.github/actions/site-config@98ac4218c76cbacb5271bf2e01bf6dfeaa5a93c6 # ci-workflows site-config
+        uses: APKiwiOrg/ci-workflows/.github/actions/site-config@bc5165246cb09d656e480fd17512e09fee85f4c7 # ci-workflows site-config
 
   # Dev tooling runs here, in a job that never receives the deploy token.
   build:
