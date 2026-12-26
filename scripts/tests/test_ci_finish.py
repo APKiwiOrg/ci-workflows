@@ -299,6 +299,31 @@ class RowsTests(unittest.TestCase):
         self.assertEqual(self.rows([job("Test: api", "skipped")], None),
                          [("Test: api", "Skipped", None, "")])
 
+    def test_stage_job_keeps_its_row_and_adds_its_test_steps_after_it(self):
+        steps = [step("Set up job"), step("Run ci-scope"), step("Test: secrets"), step("Test: repo", "failure")]
+        for name in ("Scope", "ci / Scope"):
+            with self.subTest(name=name):
+                self.assertEqual(self.rows([job(name, "failure", steps=steps), job("Build")], scope_reason="why"), [
+                    ("Scope", "Failed", 52, "why"),
+                    ("Test: secrets", "Passed", 30, ""),
+                    ("Test: repo", "Failed", 30, ""),
+                    ("Build", "Passed", 52, ""),
+                ])
+
+    def test_step_repeating_the_stage_of_its_job_adds_no_second_row(self):
+        self.assertEqual(self.rows([job("ci / Test: unit", steps=[step("Test: unit"), step("Test: api")])]),
+                         [("Test: unit", "Passed", 52, ""), ("Test: api", "Passed", 30, "")])
+
+    def test_control_stage_job_adds_no_row_for_its_other_steps(self):
+        steps = [step("Scope"), step("Build"), step("Package: linux-x64"), step("Test"), step("Run tests")]
+        self.assertEqual(self.rows([job("Scope", steps=steps)]), [("Scope", "Passed", 52, "")])
+
+    def test_test_step_of_a_stage_job_is_explained_like_any_segment_row(self):
+        self.assertEqual(self.rows([job("Scope", steps=[step("Test: api", "skipped")])], ["unit"]), [
+            ("Scope", "Passed", 52, ""),
+            ("Test: api", "Skipped", None, "Not affected by this change"),
+        ])
+
 
 class TableTests(unittest.TestCase):
     def test_verdict_row_comes_last_with_the_verdict_and_own_time(self):

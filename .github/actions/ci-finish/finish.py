@@ -261,24 +261,28 @@ def _row(stage, item, segments, scope_reason):
     return Row(stage, word, _seconds(item, word), _detail(stage, word, segments, scope_reason))
 
 
+def _stage_steps(job):
+    # type: (dict) -> List[dict]
+    return [s for s in (job.get("steps") or []) if isinstance(s, dict) and _STAGE.fullmatch(str(s.get("name")))]
+
+
 def rows(jobs, own_id, segments, scope_reason):
     # type: (Sequence[dict], Optional[int], Optional[Sequence[str]], str) -> List[Row]
-    """One row per stage-named job, else per stage-named step, else one Other row. The job running this
-    action is left out, since its row is the verdict and comes last."""
+    """One row per stage-named job, followed by one per `Test: SEGMENT` step of it. Any other job gives one row
+    per stage-named step, else one Other row. The job running this action is left out, since its row is the
+    verdict and comes last."""
     table = []
     for job in jobs:
         if not isinstance(job, dict) or (own_id is not None and job.get("id") == own_id):
             continue
         stage = stage_of(job.get("name"))
+        steps = _stage_steps(job)
         if stage:
             table.append(_row(stage, job, segments, scope_reason))
-            continue
-        steps = [s for s in (job.get("steps") or [])
-                 if isinstance(s, dict) and _STAGE.fullmatch(str(s.get("name")))]
-        if steps:
-            table.extend(_row(s["name"], s, segments, scope_reason) for s in steps)
-        else:
+            steps = [s for s in steps if s["name"].startswith("Test: ") and s["name"] != stage]
+        elif not steps:
             table.append(_row("Other: %s" % job.get("name"), job, segments, scope_reason))
+        table.extend(_row(s["name"], s, segments, scope_reason) for s in steps)
     return table
 
 

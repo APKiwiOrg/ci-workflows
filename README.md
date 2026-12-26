@@ -812,9 +812,11 @@ visibility from the repository API, since a scheduled run's event carries no rep
 ## Stage names
 
 A CI workflow names each job, or each step of a job, with one of these stage names, exactly as written. The
-summary that `ci-finish` writes has one row per stage. A job whose name is not a stage shows
-its stage-named steps as rows, and a job with neither shows as one `Other: NAME` row. Job ids are lowercase
-with hyphens, for example `test-unit` for the job named `Test: unit`.
+summary that `ci-finish` writes has one row per stage. A job whose name is a stage, such as `Scope` or
+`ci / Scope`, has its row, and each of its steps named `Test: SEGMENT` gets a row right after it, unless the
+step repeats the job's own stage name. A job whose name is not a stage shows its stage-named steps as rows, and
+a job with neither shows as one `Other: NAME` row. Job ids are lowercase with hyphens, for example `test-unit`
+for the job named `Test: unit`.
 
 | Stage | Purpose |
 | --- | --- |
