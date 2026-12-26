@@ -286,8 +286,10 @@ which has two cores, they are up to three jobs that start together: `Test: check
 
 The [site-checks](#site-checks) action holds the list of checks. It hands them to `runSteps` of the site's own
 `scripts/side-by-side.mjs`, which runs beside each other what the machine has cores and memory for. A machine with fewer than
-eight cores runs the large ones one after another. A larger one starts the browser tests first on three quarters of its
-cores. One failure never hides another, and the run summary has the time of each check.
+eight cores runs the large ones one after another. A larger one runs the checks beside each other first and then the browser
+tests alone, on all of its cores. Each step counts the cores it really fills, because checks that starve each other run into
+their time limits. A unit suite starts as many workers as it got cores, through `VITEST_MAX_WORKERS`. One failure never hides
+another, and the run summary has the time of each check.
 
 `lint` and `typecheck` often both generate route types into one folder, and then they cannot run beside each other. They
 do when the site has a `typegen` script and both `prelint` and `pretypecheck` are exactly `npm run typegen` or the
@@ -803,7 +805,7 @@ minute. It has no version in its name, starts no containers and ends a job after
 exactly `${{ vars.CI_RUNNER_<CLASS> || '<image>' }}`, with a hosted image to fall back to. `scripts/check-workflows.sh` allows only that line
 or a hosted image it knows, and only in a workflow that runs the runner check.
 
-A runner check comes before any other work on a class runner. In `site-deploy` it is the first step of the hosted guard, and in
+A runner check comes before any other work on a class runner. In `site-deploy` it is a step of the hosted guard, before any checkout, and in
 `stress-test` it is the hosted `Check runners` job, so there no class runner starts before it. In `site-ci` it is the first step
 of `Scope`, on the light class itself. A light runner it refuses ran this one step and never held the caller's code. The check accepts an empty value, `ubuntu-slim`, an
 `ubuntu-N.N` or `ubuntu-N.N-arm` image, or a packed provider label of the form `name/key=value/...`, such as

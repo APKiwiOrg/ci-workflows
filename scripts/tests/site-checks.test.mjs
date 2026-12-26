@@ -16,8 +16,8 @@ const apart = { typegen: 'react-router typegen', prelint: 'react-router typegen'
 // Each records its call with what it got through env, and fails when the call is one of $FAILING.
 const bin = stubFolder(Object.fromEntries(['npm', 'sh', 'docker'].map((name) => [name, [
   '#!/bin/bash',
-  `printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "${name} $*" "\${VITE_CLOUDFLARE_ANALYTICS_TOKEN-unset}" "\${E2E_WORKERS-unset}" \\`,
-  '  "${ACCOUNTS_SQL_TEST_SERVER-unset}" "${MEDIA_BLOB_TEST_CONNECTION-unset}" >> "$CALLS"',
+  `printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "${name} $*" "\${VITE_CLOUDFLARE_ANALYTICS_TOKEN-unset}" "\${E2E_WORKERS-unset}" \\`,
+  '  "${ACCOUNTS_SQL_TEST_SERVER-unset}" "${MEDIA_BLOB_TEST_CONNECTION-unset}" "${VITEST_MAX_WORKERS-unset}" >> "$CALLS"',
   `while IFS= read -r call; do [ "$call" != "${name} $*" ] || exit 1; done <<< "$FAILING"`,
 ]])))
 
@@ -144,6 +144,20 @@ describe('each stage brings its own steps', () => {
     assert.ok(!result.calls.includes('npm test'))
   })
 
+  test('the wait for the system packages takes no core, so it never holds the unit tests back', () => {
+    const { step } = runChecks({ catalog: 'true' })
+    assert.deepEqual([step('browser packages').cores, step('browser packages').leastCores], [0, 0])
+  })
+
+  test('each unit suite starts a worker for each core it was given', () => {
+    for (const [env, workers] of [[{}, '4'], [{ STUB_GRANT: '2' }, '2']]) {
+      const { lines } = runChecks({ env })
+      const told = Object.fromEntries(lines.map((line) => [line[0], line.at(-1)]))
+      assert.deepEqual([told['npm test'], told['npm test --prefix api']], [workers, workers])
+      assert.deepEqual(Object.keys(told).filter((call) => told[call] !== 'unset'), ['npm test', 'npm test --prefix api'])
+    }
+  })
+
   test('a site without scripts/side-by-side.mjs fails and runs nothing', () => {
     const fixture = fixtureSite()
     rmSync(join(fixture.site, 'scripts/side-by-side.mjs'))
@@ -205,19 +219,19 @@ describe('one failure never hides another', () => {
 
 describe('the browser stage', () => {
   test('runs the whole suite with a worker for each core it was given', () => {
-    for (const [env, workers] of [[{}, '12'], [{ STUB_GRANT: '7' }, '7']]) {
+    for (const [env, workers] of [[{}, '16'], [{ STUB_GRANT: '7' }, '7']]) {
       const result = runChecks({ stages: ['browser'], env })
       assert.equal(result.status, 0, result.stderr)
-      assert.deepEqual(result.lines, [['npm run test:e2e', 'fixture', workers, 'unset', 'unset']])
+      assert.deepEqual(result.lines, [['npm run test:e2e', 'fixture', workers, 'unset', 'unset', 'unset']])
     }
   })
 
-  test('starts first and may take longer than other steps', () => {
+  test('comes last and may take longer than other steps', () => {
     const { steps, step } = runChecks({ stages: ['site', 'browser', 'sql', 'infra', 'audit'] })
     const others = steps.filter(({ name }) => name !== 'browser')
     assert.ok(others.length > 0)
-    // The runner of a site stops a step after 600 s unless told otherwise.
-    assert.ok(others.every(({ seconds = 1, timeout = 600 }) => seconds < step('browser').seconds && timeout < step('browser').timeout))
+    // The runner of a site takes the longest estimate first and stops a step after 600 s, unless told otherwise.
+    assert.ok(others.every(({ seconds = 1, timeout = 600 }) => seconds > step('browser').seconds && timeout < step('browser').timeout))
   })
 
   test('is left out without a build, and the other checks still run', () => {
@@ -272,11 +286,18 @@ describe('the large steps share the cores of the machine', () => {
   })
 
   for (const cores of [8, 16]) {
-    test(`on ${cores} cores the browser tests get three quarters and each other step fits beside them`, () => {
+    test(`on ${cores} cores nothing runs beside the browser tests, and every other step fits the machine`, () => {
       const { step, steps } = planned(cores)
-      assert.deepEqual([step('browser').cores, step('browser').leastCores], [cores * 3 / 4, cores * 3 / 4])
-      for (const { name, leastCores = 1 } of steps.filter(({ name }) => name !== 'browser')) assert.ok(leastCores <= cores / 4, name)
-      for (const name of single) assert.equal(step(name).cores, undefined, name)
+      assert.deepEqual([step('browser').cores, step('browser').leastCores], [cores, cores])
+      for (const { name, leastCores = 1 } of steps) assert.ok(leastCores <= cores, name)
+    })
+
+    // A step that starts more than it counts starves the ones beside it, which then run into their time limits.
+    test(`on ${cores} cores lint counts its three processes and the sql suite its six workers`, () => {
+      const { step } = planned(cores)
+      assert.deepEqual([step('lint').cores, step('lint').leastCores], [5, 5])
+      assert.equal(step('sql').cores, 6)
+      assert.equal(runChecks({ env: { STUB_CORES: String(cores) } }).step('lint and types').leastCores, 5)
     })
   }
 
@@ -338,7 +359,7 @@ describe('the sql stage', () => {
   test('waits for the servers and hands the suite the connection and the emulator shorthand', () => {
     const result = runChecks({ stages: ['sql'] })
     assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(result.lines, [[suite, 'unset', 'unset', connection, 'UseDevelopmentStorage=true']])
+    assert.deepEqual(result.lines, [[suite, 'unset', 'unset', connection, 'UseDevelopmentStorage=true', 'unset']])
     // UseDevelopmentStorage=true is the only storage setting, so no emulator key is written anywhere.
     for (const path of [sqlScript, checksScript]) assert.doesNotMatch(readFileSync(path, 'utf8'), /AccountKey|Eby8vdM02/u)
   })

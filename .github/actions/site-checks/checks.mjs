@@ -6,14 +6,25 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const npm = (...args) => ({ command: 'npm', args })
 const runs = (...args) => ({ exec }) => exec(npm(...args))
+// Vitest reads this ahead of its config, whose number suits a machine that the suite has to itself.
+const workers = (cores) => ({ VITEST_MAX_WORKERS: String(cores) })
 
-/** How many cores each kind of step takes. A machine with few cores runs the large ones one after another. */
+/** How many cores each kind of step takes. A step counts what it really starts, or the steps beside it starve and run into their time limits. */
 function shares(cores) {
   // Each `single` step fills one core and holds up to 4 GB, which is all that a machine with two cores has for it.
-  if (cores < 8) return { single: { cores: 2, leastCores: 2 }, suite: { cores: 4, leastCores: 2 }, browser: { cores, leastCores: 2 } }
-  // The browser tests are most of the work, so they start first and leave the others a quarter of the cores.
-  const most = cores - Math.floor(cores / 4)
-  return { single: {}, suite: { cores: 4, leastCores: 2 }, browser: { cores: most, leastCores: most } }
+  if (cores < 8) {
+    const single = { cores: 2, leastCores: 2 }
+    return { single, lint: single, suite: { cores: 4, leastCores: 2 }, sql: { cores: 4, leastCores: 2 }, browser: { cores, leastCores: 2 } }
+  }
+  return {
+    single: {},
+    // A site lints in up to three processes, two of them with a type program of the whole site.
+    lint: { cores: 5, leastCores: 5 },
+    suite: { cores: 4, leastCores: 2 },
+    // Six workers of the suite beside SQL Server.
+    sql: { cores: 6, leastCores: 4 },
+    browser: { cores, leastCores: cores },
+  }
 }
 
 /** Runs each command even when one before it failed, and then names every failure. */
@@ -33,13 +44,13 @@ function lintAndTypes({ scripts, share }) {
     && !('postlint' in scripts) && !('posttypecheck' in scripts) && !/\b(?:npm|typegen)\b/u.test(`${scripts.lint} ${scripts.typecheck}`)
   if (!typesApart) {
     return [{
-      name: 'lint and types', seconds: 115, ...share.single,
+      name: 'lint and types', seconds: 115, ...share.lint,
       run: (context) => each([['lint', npm('run', 'lint')], ['typecheck', npm('run', 'typecheck')]], context),
     }]
   }
   return [
     { name: 'route types', seconds: 3, run: runs('run', 'typegen') },
-    { name: 'lint', needs: ['route types'], seconds: 90, ...share.single, run: runs('run', '--ignore-scripts', 'lint') },
+    { name: 'lint', needs: ['route types'], seconds: 90, ...share.lint, run: runs('run', '--ignore-scripts', 'lint') },
     { name: 'types', needs: ['route types'], seconds: 25, ...share.single, run: runs('run', '--ignore-scripts', 'typecheck') },
   ]
 }
@@ -57,15 +68,15 @@ function siteSteps({ root, env, scripts, share }) {
   const drawsCards = env.HAS_CATALOG === 'true'
   return [
     ...lintAndTypes({ scripts, share }),
-    // The card tests of a catalog draw in Chromium.
-    ...(drawsCards ? [{ name: 'browser packages', seconds: 20, run: ({ exec }) => exec({ command: 'sh', args: [env.CHROMIUM, 'wait'] }) }] : []),
+    // The card tests of a catalog draw in Chromium. The wait fills no core, and the unit tests start late where it takes one.
+    ...(drawsCards ? [{ name: 'browser packages', seconds: 20, cores: 0, leastCores: 0, run: ({ exec }) => exec({ command: 'sh', args: [env.CHROMIUM, 'wait'] }) }] : []),
     {
       name: 'unit', needs: drawsCards ? ['browser packages'] : [], seconds: 35, ...share.suite,
-      run: ({ exec }) => exec({ ...npm('test'), env: { VITE_CLOUDFLARE_ANALYTICS_TOKEN: env.ANALYTICS_TEST_TOKEN } }),
+      run: ({ exec, cores }) => exec({ ...npm('test'), env: { VITE_CLOUDFLARE_ANALYTICS_TOKEN: env.ANALYTICS_TEST_TOKEN, ...workers(cores) } }),
     },
     ...(existsSync(join(root, 'api')) ? [
       { name: 'api types', seconds: 15, ...share.single, run: runs('run', 'typecheck', '--prefix', 'api') },
-      { name: 'api unit', seconds: 12, ...share.suite, run: runs('test', '--prefix', 'api') },
+      { name: 'api unit', seconds: 12, ...share.suite, run: ({ exec, cores }) => exec({ ...npm('test', '--prefix', 'api'), env: workers(cores) }) },
     ] : []),
     ...(env.HAS_THEME === 'true' ? [{ name: 'theme', run: runs('run', 'check:theme') }] : []),
     // A package of its own with its own lockfile, which the weekly import runs.
@@ -82,8 +93,8 @@ function siteSteps({ root, env, scripts, share }) {
 
 function browserSteps({ env, share }) {
   return [{
-    // More than any other step's estimate, so it is the first to get its cores.
-    name: 'browser', seconds: 300, timeout: 1200, ...share.browser,
+    // Less than any other step's estimate, so it comes last. It fills the machine, and would hold back the checks that fail sooner.
+    name: 'browser', seconds: 0, timeout: 1200, ...share.browser,
     run: ({ exec, cores }) => exec({
       ...npm('run', 'test:e2e'), env: { VITE_CLOUDFLARE_ANALYTICS_TOKEN: env.ANALYTICS_TEST_TOKEN, E2E_WORKERS: String(cores) },
     }),
@@ -92,7 +103,7 @@ function browserSteps({ env, share }) {
 
 function sqlSteps({ env, share }) {
   return [{
-    name: 'sql', seconds: 80, ...share.suite,
+    name: 'sql', seconds: 80, ...share.sql,
     async run({ exec }) {
       try {
         await exec({ command: 'bash', args: [env.SQL, 'wait'] })
