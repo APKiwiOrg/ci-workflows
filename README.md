@@ -256,34 +256,38 @@ jobs:
           scope-reason: ${{ needs.ci.outputs.reason }}
 ```
 
-With `select: true` the `Scope` job runs [ci-scope](#ci-scope) on the caller's `.github/ci-scope.txt`, and on a push
-[ci-tested-tree](#ci-tested-tree) for the caller's `.github/workflows/ci.yml`. A push that has a commit to compare with and
-whose tree already passed in full selects no tests. Without `select` the caller passes `full` (boolean, default true) and
+With `select: true` the `Scope` job runs [ci-scope](#ci-scope) on the caller's `.github/ci-scope.txt`, and on a push or a
+schedule [ci-tested-tree](#ci-tested-tree) for the caller's `.github/workflows/ci.yml` and `.github/workflows/ci-nightly.yml`.
+A push that has a commit to compare with and whose tree already passed in full selects no tests. So does a scheduled run
+whose tree passed. It still audits the dependencies, because a new advisory can fail a tree that passed. A dispatched run
+always tests everything. Without `select` the caller passes `full` (boolean, default true) and
 `segments` (JSON array string, default `[]`), and `Scope` passes them on. Either way it refuses a missing decision and any
 segment but the three below. The verdict fails when `full` comes back empty, so a selection that went missing never reads
 as nothing to test.
 
-A full run selects every applicable stage. A partial run selects the stages of its segments. An empty partial selection
-still validates config, checks repository conventions and scans commit history. `Test: secrets` calls
-[ci-secret-scan](#ci-secret-scan), the jobs that open a page call [ci-chromium](#ci-chromium) and `Scope` calls its two
-actions at a commit of this repository, so a change to an action needs a second commit to update its pin in `site-ci.yml`.
+A job is billed for whole minutes wherever it runs, so the checks of seconds are steps of `Scope` and not jobs of their own.
+On every run it checks the runner classes, validates the site config, runs the convention checks over the whole tree and
+[scans the history for secrets](#ci-secret-scan). Each is a named step, and one failure does not stop the next. The tests wait
+for `Scope`, so a failure there keeps them from starting.
 
-| Segment | Selected jobs |
+A full run selects every applicable stage. A partial run selects the stages of its segments, and an empty selection starts no
+test job.
+
+| Segment | Stages |
 | --- | --- |
-| `site` | `Site build and checks` and `Test: browser` |
-| `sql` | `Test: sql`, SQL and blob integration tests when the site has accounts |
-| `infra` | `Test: infra`, the Bicep template, params and infrastructure policy |
+| `site` | The site checks, and the build with its browser tests |
+| `sql` | SQL and blob integration tests, when the site has accounts |
+| `infra` | The Bicep template, params and infrastructure policy |
+| a full run | All three, and the dependency audit |
 
-`Scope` and `Site config` start together, and every other job waits for both. A partial run starts no runner for a segment
-it leaves out. A full run starts every job, because [ci-finish](#ci-finish) refuses a skipped one. `Test: sql` then skips
-its steps when the site has no accounts.
+`Scope` places the stages on machines. When the caller's `CI_RUNNER_HEAVY` names a provider's machine, they are one job,
+`Test: site`, which installs each package once and has the cores to run every stage beside the others. On a hosted image,
+which has two cores, they are up to three jobs that start together: `Test: checks`, `Test: browser` and `Test: sql`.
 
-`Site build and checks` installs each package once and runs lint, both typechecks, the root and API unit tests, the theme
-policy and the importer tests in one step, `Test: site`. When the site has `scripts/side-by-side.mjs`, the step hands the
-list to its `runSteps`, which runs what the machine has cores and memory for beside each other. A machine with two cores
-runs the large ones one after another. A site without that script runs the same list in order. Either way one failure never
-hides another. The job builds nothing. Full runs then audit dependencies. A catalog site also gets Chromium, because its
-card tests draw in it.
+The [site-checks](#site-checks) action holds the list of checks. It hands them to `runSteps` of the site's own
+`scripts/side-by-side.mjs`, which runs beside each other what the machine has cores and memory for. A machine with fewer than
+eight cores runs the large ones one after another. A larger one starts the browser tests first on three quarters of its
+cores. One failure never hides another, and the run summary has the time of each check.
 
 `lint` and `typecheck` often both generate route types into one folder, and then they cannot run beside each other. They
 do when the site has a `typegen` script and both `prelint` and `pretypecheck` are exactly `npm run typegen` or the
@@ -292,10 +296,12 @@ command of `typegen` itself, which starts without a second npm. The step then ru
 `postlint` or a `posttypecheck`, or whose `lint` or `typecheck` calls npm, runs `lint` and then `typecheck` with all
 their scripts.
 
-`Test: browser` builds the site once, checks the asset budget, waits for the system packages of Chromium, since they bring
-the fonts its tests measure with, and runs the whole Playwright suite. The site's own Playwright config chooses the number
-of workers. When the suite fails, the job keeps `test-results/` for seven days as `browser-tests-<attempt>`. The pages of
-that suite must hold no real data.
+The job builds the site once and checks the asset budget before the checks start, because a build replaces the generated route
+types that lint and the type check read. A failed build leaves out the browser tests alone. They wait for the system packages
+of Chromium, since those bring the fonts the tests measure with, and get their number of workers in `E2E_WORKERS`, which the
+site's Playwright config reads. A catalog site has Chromium for its unit tests too, because its card tests draw in it. When
+the checks fail, the job keeps `test-results/` for seven days as `browser-tests-<attempt>`. The pages of the browser suite
+must hold no real data.
 
 Config validation runs before any install and the workflow exposes the validated `has-accounts` output
 for the caller's summary. Every checkout drops its credentials.
@@ -305,21 +311,16 @@ A failure in any nested job fails the caller's single `ci` job. The final caller
 
 The three operational inputs are `node-version-file` (default `.nvmrc`), `analytics-test-token`
 (default `00000000000000000000000000000000`) and `bicep-file` (default `infra/main.bicep`).
-The config job always uses `.nvmrc`. The version input applies to the other Node jobs. Cloudflare
+`Scope` always uses `.nvmrc`. The version input applies to the test jobs. Cloudflare
 builds and tests receive the fixture analytics token. Builds for other modes have no analytics token.
 
-Each job but `Scope` and `Site config` reads its runner from the caller's [runner classes](#runner-classes). The config job
-runs the runner check before any of them can start. The heavy class is for a machine with many cores, and the time limits
-of its two jobs allow for the hosted image with two.
+`Scope` runs on `ubuntu-slim`, GitHub's 1 core image, and the test jobs on the caller's heavy
+[runner class](#runner-classes). `Scope` runs the runner check before any of them can start. Their time limit allows for the
+hosted image with two cores.
 
-Both site workflows call `site-config.yml` through `./.github/workflows/site-config.yml`. GitHub resolves
-this local reusable workflow from the same commit as its calling workflow, so validation stays on the
-site caller's existing pin. Its checkout reads the site repository. The optional `checkout-ref` input
-selects the source commit to read, without changing the validation implementation's ref. Its first step is
-the [runner check](#runner-classes), which runs before the checkout.
-
-The shared config job runs `node scripts/site-config.mjs --github-output` once from that checkout before
-any install. The CLI validates the config and appends these `key=value` lines to `$GITHUB_OUTPUT`:
+Both site workflows validate the config with the [site-config](#site-config) action, from a checkout of the site without
+credentials and before any install. The action runs `node scripts/site-config.mjs --github-output` once. The CLI validates the
+config and appends these `key=value` lines to `$GITHUB_OUTPUT`:
 
 | Key | Required value | Use |
 | --- | --- | --- |
@@ -340,19 +341,19 @@ A missing `has-catalog` defaults to `false`. The earlier CLI rejects the catalog
 pre-catalog SHA still builds under the updated deploy pin. Catalog builds require a CLI that emits the
 capability and the snapshot script. A site can keep its existing CI pin.
 
-After checking npm policy and installing the API package, the SQL job starts a digest-pinned SQL Server
-2022 container and a digest-pinned Azurite storage emulator side by side and waits for both. SQL Server gets a random,
-masked SA password and up to 30 logins, two seconds apart. Azurite runs only the blob service on `127.0.0.1:10000`, with
-the API version check off because the storage SDK can send a newer version than the emulator knows. It is probed up to 30
-times, two seconds apart, and any HTTP status counts as ready. The step fails when either does not answer, and names each.
-Only then does it publish the local `ACCOUNTS_SQL_TEST_SERVER` connection string through `GITHUB_ENV`. The connection is
+The SQL stage runs against the servers of the [site-sql](#site-sql) action, which starts a digest-pinned SQL Server
+2022 container and a digest-pinned Azurite storage emulator side by side, in the background while the packages install. SQL
+Server gets a random, masked SA password and up to 30 logins, two seconds apart. Azurite runs only the blob service on
+`127.0.0.1:10000`, with the API version check off because the storage SDK can send a newer version than the emulator knows. It
+is probed up to 30 times, two seconds apart, and any HTTP status counts as ready. The stage fails when either does not answer,
+and names each. The connection string is in a file that only the runner's user can read. The connection is
 not encrypted, since the server listens on the loopback of a machine that is thrown away.
 
 SQL Server keeps its data in memory, with a fixed size, and has a memory limit of its own, because it otherwise takes most
 of what it finds. The two together leave room for the tests on a machine with 8 GB. When the server did not start or a test
 failed, the job prints the state of the server and the end of its log, and says so when the data ran out of room.
 
-The job then runs `npm run test:sql --prefix api` with that connection string and `MEDIA_BLOB_TEST_CONNECTION` set to the
+The stage then runs `npm run test:sql --prefix api` with that connection string in `ACCOUNTS_SQL_TEST_SERVER` and `MEDIA_BLOB_TEST_CONNECTION` set to the
 SDK's emulator shorthand `UseDevelopmentStorage=true` in the test environment, so no emulator key appears in
 the workflow. The blob integration tests use that variable. Accounts sites must supply this api script.
 
@@ -367,22 +368,20 @@ checkout are refused. Names with spaces or leading hyphens remain single path ar
 It also supplies the npm scripts `lint`, `typecheck`,
 `test`, `build` and `test:e2e`, plus `check:theme` when `has-theme` is true, and the convention checks `scripts/check-dashes.sh`,
 `scripts/check-prose.sh`, `scripts/check-scratch.sh` and `scripts/check-agent-instructions.sh`, each run with
-`--tree`. A synced site carries `site-template.lock.json`, and the repo stage then runs its
+`--tree`. A synced site carries `site-template.lock.json`, and `Scope` then runs its
 `scripts/check-site-template.mjs`, which fails when a template-managed file differs from the lock. A
-repository with no lock prints one skip line instead. The repo stage runs every `scripts/tests/*.test.sh` and fails
-when there is none. When an `api/` directory exists, it is an npm package with `typecheck` and `test` scripts.
-Every site supplies e2e and infrastructure checks. The infra job compiles every configured params file
-with `--outfile` to a separate indexed deployment parameters JSON file in `/tmp/site-infra/`, a mode 0700
-directory. The output must parse as JSON with a `parameters` object before the checker runs, since
+repository with no lock prints one skip line instead. The site stage runs every `scripts/tests/*.test.sh` and fails
+when there is none. It also requires `scripts/side-by-side.mjs`, with its exports `machineCores` and `runSteps`. When an `api/` directory exists, it is an npm package with `typecheck` and `test` scripts.
+Every site supplies e2e and infrastructure checks. The infra stage compiles every configured params file
+with `--outfile` to a separate indexed deployment parameters JSON file in a temporary folder of mode 0700. The output must parse as JSON with a `parameters` object before the checker runs, since
 `--stdout` produces a wrapper containing both parameters and template output. It then runs
 `scripts/check-infra.mjs <compiled-template.json> <compiled-params.json>` once per params file, in config
 order, including the bandwidth alert policy. The checker uses the compiled parameters to skip resources
-that file disables. A missing params file, a compilation failure, an invalid output or a policy failure fails the job and
-names the params file. A failed policy check stops later checks. When the site segment runs and the checkout has
+that file disables. A missing params file, a compilation failure, an invalid output or a policy failure fails the stage,
+names the params file and stops the files after it. When the site segment runs and the checkout has
 `importer/package.json`, the site checks run `npm ci --prefix importer --ignore-scripts` and then
-`npm test --prefix importer`. A catalog site's adapter is site code the weekly import runs, so its tests gate CI. After the
-shared install, the audit stage
-runs two audits in the root and, when present, in `api/` and in a catalog site's `importer/`: `npm audit --omit=dev
+`npm test --prefix importer`. A catalog site's adapter is site code the weekly import runs, so its tests gate CI. The audit
+stage runs two audits in the root and, when present, in `api/` and in a catalog site's `importer/`: `npm audit --omit=dev
 --audit-level=high` for production dependencies and `npm audit --audit-level=critical` for every dependency. npm
 audit reads each lockfile. A high
 advisory in dev tooling alone reaches no deployed code, so it is left to the weekly osv-scanner report rather than
@@ -395,10 +394,10 @@ automatic run deploys the newest such commit on main, so CI finishing out of ord
 behind. A manual run from main deploys the exact full SHA it is given, which is the rollback path. Nothing
 runs unless `enabled` is true.
 
-`guard` selects the SHA with a read-only token. `config` passes that SHA to the shared config workflow,
-which checks out the site without persisted credentials and validates its config using `.nvmrc`.
-Build and deploy require both jobs, so a rollback reads the selected commit's source and config while
-validation stays at the shared workflow's pinned commit. `build` runs `npm ci`, installs Chromium for catalog sites and runs the build command with no secret
+`guard` selects the SHA with a read-only token, checks that commit out without persisted credentials and validates its
+config with the [site-config](#site-config) action and the Node version of its `.nvmrc`.
+Build and deploy require it, so a rollback reads the selected commit's source and config while
+validation stays at the workflow's pinned commit. `build` runs `npm ci`, installs Chromium for catalog sites and runs the build command with no secret
 and uploads the app folder. `deploy` is the only job in the `production` environment and the only one that
 reads the deploy token. It installs nothing, uploads the built folder with the api folder for Oryx to build,
 then smoke tests the URL the deploy returns.
@@ -620,9 +619,10 @@ The script repeats the call until the site reports every task done, up to 12 cal
 photo pending for more than a day, when no call finishes, or when the route refuses the key or is unset, so GitHub
 emails the repository owner. It prints the counts each call reports, never the key or any other part of a response.
 
-While the `site-origin` input or the `maintenance-key` secret is empty, the job skips with a notice and passes. A
-template repository and a site before its owner gate therefore stay green. A secret cannot appear in a job
-condition, so the first step makes that decision and the later steps read its output.
+While the `site-origin` input is empty the job starts no runner, and while the `maintenance-key` secret is empty it skips
+with a notice and passes. A template repository and a site before its owner gate therefore stay green. A secret cannot
+appear in a job condition, so the first step makes that decision and the later steps read its output. The job ends after 14
+minutes, inside the 15 that `ubuntu-slim` allows, so the script has to stop calling before that.
 
 A site adds this caller as `.github/workflows/maintenance.yml`, pinned to a commit of this repository. The
 schedule lands early in the morning in New Zealand:
@@ -791,19 +791,20 @@ see private organisation variables, so it stays on the hosted image.
 
 | Workflow | Job | Variable |
 | --- | --- | --- |
-| `site-ci` | Site build and checks, Test: browser | `CI_RUNNER_HEAVY` |
-| `site-ci` | Test: sql | `CI_RUNNER_DATABASE` |
-| `site-ci` | Test: repo, Test: secrets, Test: infra | `CI_RUNNER_LIGHT` |
+| `site-ci` | Every `Test:` job | `CI_RUNNER_HEAVY` |
 | `site-deploy` | Build site | `CI_RUNNER_BUILD` |
 | `site-deploy` | Deploy and smoke test | `CI_RUNNER_DEPLOY` |
 | `stress-test` | Stress | `CI_RUNNER_STRESS` |
 
-Every other job, and every job of the other workflows, stays on `ubuntu-26.04`. Each job's `runs-on` is
+Every other job stays on a hosted image. The short ones, `Scope`, the deploy guard, the catalog refresh, the maintenance run,
+the OSV scan and the live throttle check, run on `ubuntu-slim`. It has one core and costs a third of `ubuntu-26.04` for each
+minute. It has no version in its name, starts no containers and ends a job after 15 minutes. Each class job's `runs-on` is
 exactly `${{ vars.CI_RUNNER_<CLASS> || 'ubuntu-26.04' }}`. `scripts/check-workflows.sh` allows only that line
-or a pinned hosted image, and only in a workflow that runs the runner check.
+or a hosted image it knows, and only in a workflow that runs the runner check.
 
-A runner check runs on `ubuntu-26.04` before any class job starts. In the site workflows it is the first step
-of the shared config job, and in `stress-test` it is the `Check runners` job. It accepts an empty value, an
+A runner check runs on a hosted image before any class job starts. It is the first step of `Scope` in `site-ci` and of the
+guard in `site-deploy`, and in `stress-test` it is the `Check runners` job. `site-ci` also checks the light class, which its
+callers use for `CI passed`. The check accepts an empty value, `ubuntu-slim`, an
 `ubuntu-N.N` or `ubuntu-N.N-arm` image, or a packed provider label of the form `name/key=value/...`, such as
 `machine/cpu=2/tenancy=spot`. No self-hosted fleet label has that form, so none passes. A provider label is a
 paid runner, so the check also refuses one unless the calling repository is private or internal. It reads
@@ -839,14 +840,15 @@ not test may skip when it is listed as always allowed to.
 
 ## Actions
 
-Five composite actions under `.github/actions/`. A caller pins each one to a commit of this repository, the
+Eight composite actions under `.github/actions/`. A caller pins each one to a commit of this repository, the
 same way it pins a reusable workflow:
 
 ```yaml
 uses: APKiwiOrg/ci-workflows/.github/actions/ci-scope@<full commit sha>
 ```
 
-Each action but [ci-chromium](#ci-chromium), which runs a shell script, runs a standard library Python script with
+The five `ci-` actions suit any repository, and the three `site-` actions are parts of the site workflows. Each `ci-` action
+but [ci-chromium](#ci-chromium), which runs a shell script, runs a standard library Python script with
 `python3` 3.8 or later under `bash`. They need `python3` on the runner's `PATH` under `bash`, which GitHub-hosted
 Linux and macOS runners have, and a Windows job sets Python up first. A job in a container needs both in its image. Inputs reach the scripts through
 `env` only.
@@ -958,7 +960,7 @@ commit counts as tested when its content matches a commit that passed, whatever 
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `workflow` | `.github/workflows/ci.yml` | Path of the workflow file whose full passing run counts. |
+| `workflow` | `.github/workflows/ci.yml` | Path of the workflow file whose full passing run counts, or several separated by spaces, for a repository whose nights run the same jobs from a second file. |
 | `token` | `${{ github.token }}` | Token that can read the repository's Actions artifacts, workflow runs and git commits. |
 
 | Output | Meaning |
@@ -972,7 +974,7 @@ The calling job needs `actions: read` and `contents: read`, and checks the repos
 depth works.
 
 It looks for the `ci-passed-full-TREE` artifact that `ci-finish` uploads. `reuse` is true only when that
-artifact is unexpired and the run that made it concluded success, ran the `workflow` file, and belongs to
+artifact is unexpired and the run that made it concluded success, ran a `workflow` file, and belongs to
 this repository with its head here too. The run's event must be `push`, `pull_request`, `schedule`,
 `workflow_dispatch` or `merge_group`. A `pull_request_target` or `workflow_run` run executes in this
 repository while the code it tests can come from a fork, so it never vouches for a tree. A run still going, a
@@ -1246,6 +1248,33 @@ jobs:
   and every outcome in `steps` are `success`, else `Not reported`. The API reports a failure under
   `continue-on-error` as passed, so such a step gets a second row under its id. When the API cannot be read,
   the summary has one row per step id.
+
+### site-config
+
+Validates the config of the checked-out site with its own CLI and gives the keys of the [table above](#site-ci) as outputs.
+The calling job checks the site out and sets up Node first.
+
+### site-sql
+
+Starts SQL Server and Azurite in the background and ends at once. What needs them first runs `bash "$SQL" wait`, with the
+`script` output in `SQL`. It ends when both answer. The connection string is then in the file that the `connection` output
+names. After a failure `bash "$SQL" look` prints the state of the server and the end of its log, and says so when the data
+ran out of room.
+
+```yaml
+- id: sql
+  uses: APKiwiOrg/ci-workflows/.github/actions/site-sql@<full commit sha>
+- run: npm ci --prefix api
+- env:
+    SQL: ${{ steps.sql.outputs.script }}
+  run: bash "$SQL" wait
+```
+
+### site-checks
+
+Runs the stages of a site that `stages` names, a JSON array out of `site`, `browser`, `sql`, `infra` and `audit`, as
+[site-ci](#site-ci) describes. The calling job installs the packages, and for the browser stage builds the site and says so
+with `built: true`. The infra and audit stages need no install.
 
 ### Example workflow
 
