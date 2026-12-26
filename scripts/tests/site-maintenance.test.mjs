@@ -69,11 +69,15 @@ describe('the workflow runs the site script with the key in env only', () => {
     assert.doesNotMatch(workflow(), /^ {2}(?:schedule|push|pull_request|workflow_dispatch):/mu)
   })
 
-  test('the token reads contents only and the job runs on the pinned hosted image with a timeout', () => {
+  test('an empty site origin starts no runner', () => {
+    assert.match(job(), /^ {4}if: inputs\.site-origin != ''$/mu)
+  })
+
+  test('the token reads contents only and the job ends before ubuntu-slim would end it', () => {
     assert.match(workflow(), /^permissions: \{\}$/mu)
     assert.match(job(), /^ {4}permissions:\n {6}contents: read\n {4}\S/mu)
-    assert.match(job(), /^ {4}runs-on: ubuntu-26\.04$/mu)
-    assert.match(job(), /^ {4}timeout-minutes: \d+$/mu)
+    assert.match(job(), /^ {4}runs-on: ubuntu-slim$/mu)
+    assert.ok(Number(job().match(/^ {4}timeout-minutes: (\d+)$/mu)?.[1]) < 15)
     assert.match(job(), /^ {10}persist-credentials: false$/mu)
   })
 

@@ -6,8 +6,8 @@ name: site-maintenance
 # It runs the site's own scripts/run-maintenance.mjs from the caller's checkout, as site-deploy runs the smoke script,
 # so the call protocol ships with the site's api. The script calls the site's keyed maintenance route until every task
 # reports done, and fails the run when file work is overdue or the route cannot run, so GitHub emails the repository
-# owner. While the site origin or the key is empty the job skips with a notice and passes, so a repository before its
-# owner gate stays green.
+# owner. An empty site origin starts no runner, and an empty key skips with a notice and passes, so a repository before
+# its owner gate stays green.
 #
 # Inputs and the key reach scripts only through env, never by expression interpolation into a run line.
 
@@ -29,9 +29,11 @@ permissions: {}
 jobs:
   maintain:
     name: Run site maintenance
-    runs-on: ubuntu-26.04
-    # Twelve calls of at most a minute each, with the cold start retries between them.
-    timeout-minutes: 20
+    if: inputs.site-origin != ''
+    # The job only waits for the site's answers, so it takes the one core machine.
+    runs-on: ubuntu-slim
+    # GitHub ends an ubuntu-slim job after 15 minutes. The script stops calling before this.
+    timeout-minutes: 14
     permissions:
       contents: read
     steps:
