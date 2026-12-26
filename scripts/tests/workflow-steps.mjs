@@ -40,25 +40,11 @@ export const evaluate = (source, contexts) => runInNewContext(source.replace(/\.
   contains: (list, item) => list.includes(item), fromJSON: JSON.parse, ...contexts,
 })
 
-// Whether a job's `if:` holds.
-export function jobCondition(workflowPath, jobId, contexts) {
-  const [, line, folded] = jobBlock(workflowPath, jobId).match(/^ {4}if: (?:>-\n((?: {6}.+\n)+)|(.+)$)/mu)?.map((part) => part?.trim()) ?? []
-  if (!(line ?? folded)) throw new Error(`job ${jobId} has no condition`)
-  return evaluate(line ?? folded, contexts)
-}
-
 export function stepBlock(workflowPath, jobId, stepName) {
   const lines = jobBlock(workflowPath, jobId).split('\n')
   const start = lines.findIndex((line) => line.trim() === `- name: ${stepName}`)
   if (start < 0) throw new Error(`job ${jobId} has no step ${stepName}`)
   return `${children(lines, start).join('\n')}\n`
-}
-
-// Whether the `if:` of the named step holds.
-export function stepCondition(workflowPath, jobId, stepName, contexts) {
-  const condition = stepBlock(workflowPath, jobId, stepName).match(/^ {8}if: (?:\$\{\{ )?(.+?)(?: \}\})?$/mu)?.[1]
-  if (!condition) throw new Error(`step ${stepName} has no condition`)
-  return evaluate(condition, contexts)
 }
 
 // The script of a `run: |` line, dedented to column zero.
@@ -86,6 +72,24 @@ export function actionScript(actionPath) {
   if (runs.length !== 1) throw new Error(`${actionPath} has ${runs.length} run steps`)
   const inline = lines[runs[0]].trim().slice('run: '.length)
   return /^\|-?$/u.test(inline) ? blockScript(lines, runs[0]) : `${inline}\n`
+}
+
+// The steps of a composite action in order. `with` and `env` hold the values that stand on one line.
+export function actionSteps(actionPath) {
+  const source = readFileSync(actionPath, 'utf8').split(/^ {2}steps:\n/mu)[1]
+  return source.split(/^ {4}- /mu).slice(1).map((block) => {
+    const text = `      ${block}`
+    const key = (name) => new RegExp(`^ {6}${name}: (?!\\||>)(.+)$`, 'mu').exec(text)?.[1]
+    const map = (name) => Object.fromEntries([...(new RegExp(`^ {6}${name}:\\n((?: {8}.*\\n)+)`, 'mu').exec(text)?.[1] ?? '')
+      .matchAll(/^ {8}([\w-]+): (?![|>])(.+)$/gmu)].map(([, item, value]) => [item, value.replace(/^'([^']*)'$/u, '$1')]))
+    const condition = key('if') ?? /^ {6}if: >-\n((?: {8}.+\n)+)/mu.exec(text)?.[1].trim().replace(/\n +/gu, ' ')
+    const lines = text.split('\n')
+    const run = lines.findIndex((line) => /^ {6}run: \|$/u.test(line))
+    return {
+      text, id: key('id'), name: key('name')?.replace(/^'(.*)'$/u, '$1'), uses: key('uses'), with: map('with'), env: map('env'),
+      if: condition?.replace(/^\$\{\{ (.+) \}\}$/u, '$1'), run: run < 0 ? key('run') : blockScript(lines, run),
+    }
+  })
 }
 
 // The names under inputs: or outputs: of a composite action, each with its own lines.

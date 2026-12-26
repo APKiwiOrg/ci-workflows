@@ -14,14 +14,15 @@ This file holds the rules for changing them.
   workflow job whose runs-on reads a runner class from the caller, `${{ vars.CI_RUNNER_<CLASS> || '<hosted image>' }}`.
   Its workflow has a runner check that accepts only an empty value, `ubuntu-slim`, an `ubuntu-N.N` image or a
   packed provider label from a private caller. The check runs in a hosted job, or as the first step of the first
-  class job, before any checkout, and every other class job waits for it. Fleet labels stay forbidden.
+  class job, before any checkout, and every other class job waits for it. The `site-ci` action has the same
+  check as its first step, for the runner of the job that calls it. Fleet labels stay forbidden.
   `scripts/check-workflows.sh` enforces the form of the line in the pre-commit hook and in CI.
 - Every third-party action and reusable workflow, in a workflow or in an `action.yml` under
   `.github/actions`, is pinned to a full commit SHA with its version in a trailing comment. An `action.yml`
   holds no relative `uses: ./` path, since inside a composite action that is the caller's workspace. The
   same check enforces both. A new action adds its folder to `.github/dependabot.yml`.
-- A reusable workflow calls an action of this repository at a commit too, since a relative path would be the
-  caller's workspace. A branch that adds such a pin lands with a merge commit, because a squash drops the
+- A reusable workflow or action calls an action of this repository at a commit too, since a relative path would
+  be the caller's workspace. A branch that adds such a pin lands with a merge commit, because a squash drops the
   pinned one.
 - Workflow and action inputs reach scripts only through `env`, never by expression interpolation into a
   `run` line.
@@ -33,9 +34,9 @@ This file holds the rules for changing them.
   template-managed) and KhaozEngine directly.
 - `site-deploy.yml` callers are every site repository on APKiwiOrg/site-template. The template's fleet sweep
   (`node scripts/check-fleet.mjs` there) lists them.
-- `site-ci.yml` callers are every site repository on APKiwiOrg/site-template, the same list.
+- The `site-ci` action's callers are every site repository on APKiwiOrg/site-template, the same list. Their one CI job calls it.
 - `site-live-throttle-check.yml` callers are the site repositories on the template enquiry api.
-- `osv-scan.yml` callers are every site repository on APKiwiOrg/site-template, the same list as `site-ci.yml`.
+- `osv-scan.yml` callers are every site repository on APKiwiOrg/site-template, the same list as `site-ci`.
 - `site-maintenance.yml` callers are the site repositories on APKiwiOrg/site-template with the `accounts` profile.
 - `site-catalog-import.yml` and `site-catalog-refresh.yml` callers are the site repositories on APKiwiOrg/site-template
   with the `catalog` profile.
