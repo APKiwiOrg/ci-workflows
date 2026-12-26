@@ -314,9 +314,9 @@ The three operational inputs are `node-version-file` (default `.nvmrc`), `analyt
 `Scope` always uses `.nvmrc`. The version input applies to the test jobs. Cloudflare
 builds and tests receive the fixture analytics token. Builds for other modes have no analytics token.
 
-`Scope` runs on `ubuntu-slim`, GitHub's 1 core image, and the test jobs on the caller's heavy
-[runner class](#runner-classes). `Scope` runs the runner check before any of them can start. Their time limit allows for the
-hosted image with two cores.
+`Scope` runs on the caller's light [runner class](#runner-classes) and the test jobs on its heavy one. The runner check is
+the first step of `Scope`, before any checkout and before a test job can start. The time limit of the test jobs allows for
+the hosted image with two cores.
 
 Both site workflows validate the config with the [site-config](#site-config) action, from a checkout of the site without
 credentials and before any install. The action runs `node scripts/site-config.mjs --github-output` once. The CLI validates the
@@ -791,20 +791,21 @@ see private organisation variables, so it stays on the hosted image.
 
 | Workflow | Job | Variable |
 | --- | --- | --- |
+| `site-ci` | Scope | `CI_RUNNER_LIGHT` |
 | `site-ci` | Every `Test:` job | `CI_RUNNER_HEAVY` |
 | `site-deploy` | Build site | `CI_RUNNER_BUILD` |
 | `site-deploy` | Deploy and smoke test | `CI_RUNNER_DEPLOY` |
 | `stress-test` | Stress | `CI_RUNNER_STRESS` |
 
-Every other job stays on a hosted image. The short ones, `Scope`, the deploy guard, the catalog refresh, the maintenance run,
-the OSV scan and the live throttle check, run on `ubuntu-slim`. It has one core and costs a third of `ubuntu-26.04` for each
+Every other job stays on a hosted image. The short ones, the deploy guard, the catalog refresh, the maintenance run,
+the OSV scan and the live throttle check, run on `ubuntu-slim`, which is also what `Scope` falls back to. It has one core and costs a third of `ubuntu-26.04` for each
 minute. It has no version in its name, starts no containers and ends a job after 15 minutes. Each class job's `runs-on` is
-exactly `${{ vars.CI_RUNNER_<CLASS> || 'ubuntu-26.04' }}`. `scripts/check-workflows.sh` allows only that line
+exactly `${{ vars.CI_RUNNER_<CLASS> || '<image>' }}`, with a hosted image to fall back to. `scripts/check-workflows.sh` allows only that line
 or a hosted image it knows, and only in a workflow that runs the runner check.
 
-A runner check runs on a hosted image before any class job starts. It is the first step of `Scope` in `site-ci` and of the
-guard in `site-deploy`, and in `stress-test` it is the `Check runners` job. `site-ci` also checks the light class, which its
-callers use for `CI passed`. The check accepts an empty value, `ubuntu-slim`, an
+A runner check comes before any other work on a class runner. In `site-deploy` it is the first step of the hosted guard, and in
+`stress-test` it is the hosted `Check runners` job, so there no class runner starts before it. In `site-ci` it is the first step
+of `Scope`, on the light class itself. A light runner it refuses ran this one step and never held the caller's code. The check accepts an empty value, `ubuntu-slim`, an
 `ubuntu-N.N` or `ubuntu-N.N-arm` image, or a packed provider label of the form `name/key=value/...`, such as
 `machine/cpu=2/tenancy=spot`. No self-hosted fleet label has that form, so none passes. A provider label is a
 paid runner, so the check also refuses one unless the calling repository is private or internal. It reads

@@ -51,10 +51,10 @@ permissions: {}
 
 jobs:
   # Every check of seconds is a step here, since a job of its own costs a whole minute wherever it runs. The tests wait for
-  # this job, so a failure here stops them. It needs no more than git, Python and Node, which the smallest image has.
+  # this job, so a failure here stops them. It needs no more than git, Python and Node.
   scope:
     name: Scope
-    runs-on: ubuntu-slim
+    runs-on: ${{ vars.CI_RUNNER_LIGHT || 'ubuntu-slim' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -71,8 +71,9 @@ jobs:
       analytics: ${{ steps.config.outputs.analytics }}
       infra-params: ${{ steps.config.outputs.infra-params }}
     steps:
-      # No fleet label has a slash, so this allowlist refuses every fleet label. Visibility comes from the
-      # API because a scheduled caller's event carries no repository.
+      # First, before any checkout, so a runner it refuses never holds the caller's code. No fleet label has a slash, so
+      # this allowlist refuses every fleet label. Visibility comes from the API because a scheduled caller's event carries
+      # no repository.
       - name: Check runners
         env:
           GH_TOKEN: ${{ github.token }}
