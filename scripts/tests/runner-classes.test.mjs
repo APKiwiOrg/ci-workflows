@@ -1,15 +1,21 @@
-// Checks that every job on a caller's runner class waits for a runner check that covers its class.
+// Checks that every job on a caller's runner class waits for a runner check that covers its class, and runs that check.
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, test } from 'node:test'
+import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { jobBlock, stepBlock, stepScript } from './workflow-steps.mjs'
+import { jobBlock, jobSteps, stepBlock, stepScript } from './workflow-steps.mjs'
 
 const folder = fileURLToPath(new URL('../../.github/workflows/', import.meta.url))
-const siteConfig = join(folder, 'site-config.yml')
-const configCall = /^ {4}uses: \.\/\.github\/workflows\/site-config\.yml$/mu
 const checkStep = /^ {6}- name: Check runners$/mu
+// Every job that checks the runners, with the classes it has to name.
+const checkers = [
+  ['site-ci.yml', 'scope', ['light', 'heavy']],
+  ['site-deploy.yml', 'guard', ['build', 'deploy']],
+  ['stress-test.yml', 'runners', ['stress']],
+]
 
 function jobIds(path) {
   const lines = readFileSync(path, 'utf8').split('\n')
@@ -52,30 +58,98 @@ describe('runner classes', () => {
     test(`${name} ${id} needs a job that runs the runner check`, () => {
       assert.ok(runnerClass, `${name} ${id} reads one class with a fallback`)
       const { jobs } = workflows.find((workflow) => workflow.path === path)
-      const checks = needs(block).filter((need) => configCall.test(jobs[need] ?? '') || checkStep.test(jobs[need] ?? ''))
+      const checks = needs(block).filter((need) => checkStep.test(jobs[need] ?? ''))
       assert.ok(checks.length > 0, `${name} ${id} needs ${needs(block).join(', ') || 'nothing'}`)
+      // A status function would start the job after a check that failed.
+      assert.doesNotMatch(block.match(/^ {4}if: .+$/mu)?.[0] ?? '', /always\(|failure\(|cancelled\(/u)
     })
   }
 
-  test('the two runner checks run the same script', () => {
-    assert.equal(stepScript(siteConfig, 'config', 'Check runners'), stepScript(join(folder, 'stress-test.yml'), 'runners', 'Check runners'))
+  test('every workflow with a runner check is listed here with its classes', () => {
+    const found = workflows.flatMap(({ name, jobs }) => Object.entries(jobs).filter(([, block]) => checkStep.test(block)).map(([id]) => `${name} ${id}`))
+    assert.deepEqual(found.sort(), checkers.map(([name, id]) => `${name} ${id}`).sort())
   })
+
+  for (const [name, id, classes] of checkers) {
+    const path = join(folder, name)
+    test(`the runner check of ${name} names its classes, reading each variable only through env`, () => {
+      assert.deepEqual(checkedClasses(path, id), classes.map((item) => item.toUpperCase()))
+      const block = stepBlock(path, id, 'Check runners')
+      assert.match(block, /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/mu)
+      assert.doesNotMatch(block, /^ {8}(?:if|continue-on-error):/mu)
+      assert.doesNotMatch(stepScript(path, id, 'Check runners'), /\$\{\{/u)
+      assert.doesNotMatch(readFileSync(path, 'utf8'), /^ {6}runner:$/mu)
+    })
+  }
 
   test('each runner check names every class the jobs behind it read', () => {
-    const behindConfig = classJobs.filter(({ path }) =>
-      Object.values(workflows.find((workflow) => workflow.path === path).jobs).some((block) => configCall.test(block)))
-    const configClasses = checkedClasses(siteConfig, 'config')
-    for (const { name, id, runnerClass } of behindConfig) assert.ok(configClasses.includes(runnerClass), `site-config checks ${name} ${id}`)
-    assert.ok(behindConfig.length > 0)
-
-    for (const { path, jobs } of workflows) {
-      for (const [checkJob, block] of Object.entries(jobs).filter(([, block]) => checkStep.test(block))) {
-        if (path === siteConfig) continue
-        const classes = checkedClasses(path, checkJob)
-        for (const { id, runnerClass } of classJobs.filter((job) => job.path === path && needs(job.block).includes(checkJob))) {
-          assert.ok(classes.includes(runnerClass), `${path} ${checkJob} checks ${id}`)
-        }
+    let covered = 0
+    for (const [name, checkJob] of checkers) {
+      const path = join(folder, name)
+      const classes = checkedClasses(path, checkJob)
+      for (const { id, runnerClass } of classJobs.filter((job) => job.path === path && needs(job.block).includes(checkJob))) {
+        assert.ok(classes.includes(runnerClass), `${name} ${checkJob} checks ${id}`)
+        covered += 1
       }
     }
+    assert.equal(covered, classJobs.length)
   })
+
+  test('each runner check runs the same script', () => {
+    const [first, ...others] = checkers.map(([name, id]) => stepScript(join(folder, name), id, 'Check runners'))
+    assert.equal(others.length, 2)
+    for (const other of others) assert.equal(other, first)
+  })
+
+  test('the check runs before anything else a Scope or runners job does, and before the deploy picks a commit', () => {
+    for (const [name, id] of checkers.filter(([, id]) => id !== 'guard')) {
+      assert.match(jobSteps(join(folder, name), id)[0], /^name: Check runners\n/u, name)
+    }
+    const guard = jobSteps(join(folder, 'site-deploy.yml'), 'guard').map((step) => step.split('\n')[0])
+    assert.deepEqual(guard.slice(0, 3), ['name: Refuse unless explicitly enabled', 'name: Check runners', 'name: Select the green main SHA to deploy'])
+  })
+})
+
+describe('the runner check', () => {
+  const [name, id] = checkers[0]
+  const bin = mkdtempSync(join(tmpdir(), 'ciwf-runners-'))
+  writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho "$VISIBILITY"\n', { mode: 0o755 })
+  after(() => rmSync(bin, { recursive: true, force: true }))
+  const check = (value, visibility, variable = 'CI_RUNNER_BUILD') =>
+    spawnSync('bash', ['-e', '-c', stepScript(join(folder, name), id, 'Check runners')], {
+      encoding: 'utf8',
+      env: { PATH: `${bin}:${process.env.PATH}`, VISIBILITY: visibility, GITHUB_REPOSITORY: 'owner/site', CLASSES: 'light build database heavy deploy', [variable]: value },
+    })
+
+  for (const value of ['', 'ubuntu-26.04', 'ubuntu-26.04-arm', 'ubuntu-slim']) {
+    test(`accepts ${JSON.stringify(value)} from a public caller`, () => {
+      assert.equal(check(value, 'public').status, 0)
+    })
+  }
+
+  for (const visibility of ['private', 'internal']) {
+    test(`accepts a packed provider label from a ${visibility} caller`, () => {
+      assert.equal(check('machine/cpu=2/tenancy=spot', visibility).status, 0)
+    })
+  }
+
+  test('refuses a packed provider label from a public caller', () => {
+    const result = check('machine/cpu=2/tenancy=spot', 'public')
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /CI_RUNNER_BUILD names a paid runner/u)
+  })
+
+  for (const value of ['self-hosted', 'light', 'linux', '[self-hosted]', 'machine', 'machine/cpu=2/tenancy=spot extra', 'ubuntu-latest', 'ubuntu-slim-arm']) {
+    test(`refuses ${JSON.stringify(value)} from a private caller`, () => {
+      const result = check(value, 'private')
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /CI_RUNNER_BUILD must be empty/u)
+    })
+  }
+
+  for (const item of ['LIGHT', 'BUILD', 'DATABASE', 'HEAVY', 'DEPLOY']) {
+    test(`checks CI_RUNNER_${item}`, () => {
+      assert.notEqual(check('self-hosted', 'private', `CI_RUNNER_${item}`).status, 0)
+    })
+  }
 })

@@ -1,7 +1,6 @@
-// Reads jobs and step scripts out of a workflow file by indentation, so a test can assert on one job and
-// run one step's shell with stubs. Node built-ins only, because this repository has no Node toolchain.
+// Reads jobs, steps and scripts out of a workflow or action file by indentation, so a test can assert on one
+// job and run one step's shell with stubs. Node built-ins only, because this repository has no Node toolchain.
 import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 
 const indent = (line) => line.length - line.trimStart().length
@@ -31,15 +30,13 @@ export function jobBlock(workflowPath, jobId) {
   return `${children(section, header).join('\n')}\n`
 }
 
-// Follow the same-commit local call to the file that supplies the executable steps.
-export function calledWorkflowPath(workflowPath, jobId) {
-  const relative = jobBlock(workflowPath, jobId).match(/^ {4}uses: (\.\/\.github\/workflows\/[\w-]+\.yml)$/mu)?.[1]
-  if (!relative) throw new Error(`job ${jobId} has no local reusable workflow call`)
-  return resolve(dirname(workflowPath), '../..', relative)
+// Each step of one job as its own block, from the text after its dash.
+export function jobSteps(workflowPath, jobId) {
+  return jobBlock(workflowPath, jobId).split(/^ {4}steps:\n/mu)[1].split(/^ {6}- /mu).slice(1)
 }
 
-// An `if:` for these contexts, with fromJSON failing on a missing value as it does on GitHub.
-const evaluate = (condition, contexts) => runInNewContext(condition.replace(/\.([A-Za-z_]\w*(?:-\w+)+)/gu, "['$1']"), {
+// An expression for these contexts, with fromJSON failing on a missing value as it does on GitHub.
+export const evaluate = (source, contexts) => runInNewContext(source.replace(/\.([A-Za-z_]\w*(?:-\w+)+)/gu, "['$1']"), {
   contains: (list, item) => list.includes(item), fromJSON: JSON.parse, ...contexts,
 })
 
@@ -59,12 +56,19 @@ export function stepBlock(workflowPath, jobId, stepName) {
 
 // Whether the `if:` of the named step holds.
 export function stepCondition(workflowPath, jobId, stepName, contexts) {
-  const condition = stepBlock(workflowPath, jobId, stepName).match(/^ {8}if: \$\{\{ (.+) \}\}$/mu)?.[1]
+  const condition = stepBlock(workflowPath, jobId, stepName).match(/^ {8}if: (?:\$\{\{ )?(.+?)(?: \}\})?$/mu)?.[1]
   if (!condition) throw new Error(`step ${stepName} has no condition`)
   return evaluate(condition, contexts)
 }
 
-// The run: | script of the named step in one job, dedented to column zero.
+// The script of a `run: |` line, dedented to column zero.
+function blockScript(lines, run) {
+  const script = children(lines, run)
+  const depth = Math.min(...script.filter((line) => !blank(line)).map(indent))
+  return `${script.map((line) => line.slice(depth)).join('\n')}\n`
+}
+
+// The run: | script of the named step in one job.
 export function stepScript(workflowPath, jobId, stepName) {
   const lines = jobBlock(workflowPath, jobId).split('\n')
   const start = lines.findIndex((line) => line.trim() === `- name: ${stepName}`)
@@ -72,7 +76,24 @@ export function stepScript(workflowPath, jobId, stepName) {
   const step = children(lines, start)
   const run = step.findIndex((line) => /^run: \|-?$/u.test(line.trim()))
   if (run < 0) throw new Error(`step ${stepName} has no run: | block`)
-  const script = children(step, run)
-  const depth = Math.min(...script.filter((line) => !blank(line)).map(indent))
-  return `${script.map((line) => line.slice(depth)).join('\n')}\n`
+  return blockScript(step, run)
+}
+
+// The script of the one run step of a composite action.
+export function actionScript(actionPath) {
+  const lines = readFileSync(actionPath, 'utf8').split('\n')
+  const runs = lines.flatMap((line, index) => /^ +run: /u.test(line) ? [index] : [])
+  if (runs.length !== 1) throw new Error(`${actionPath} has ${runs.length} run steps`)
+  const inline = lines[runs[0]].trim().slice('run: '.length)
+  return /^\|-?$/u.test(inline) ? blockScript(lines, runs[0]) : `${inline}\n`
+}
+
+// The names under inputs: or outputs: of a composite action, each with its own lines.
+export function actionEntries(actionPath, section) {
+  const lines = readFileSync(actionPath, 'utf8').split('\n')
+  const start = lines.indexOf(`${section}:`)
+  if (start < 0) return {}
+  const body = children(lines, start)
+  return Object.fromEntries(body.flatMap((line, index) =>
+    indent(line) === 2 && !blank(line) ? [[line.trim().replace(/:$/u, ''), children(body, index).join('\n')]] : []))
 }
