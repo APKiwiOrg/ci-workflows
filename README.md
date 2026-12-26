@@ -812,9 +812,12 @@ visibility from the repository API, since a scheduled run's event carries no rep
 ## Stage names
 
 A CI workflow names each job, or each step of a job, with one of these stage names, exactly as written. The
-summary that `ci-finish` writes has one row per stage. A job whose name is not a stage shows
-its stage-named steps as rows, and a job with neither shows as one `Other: NAME` row. Job ids are lowercase
-with hyphens, for example `test-unit` for the job named `Test: unit`.
+summary that `ci-finish` writes has one row per stage. A job whose name is a stage, such as `Scope` or
+`ci / Scope`, has its row, and each of its steps named `Test: SEGMENT` gets a row right after it, unless the
+step repeats the job's own stage name. A job whose name is not a stage shows its stage-named steps as rows, and
+a job with neither shows as one `Other: NAME` row. The finishing job shows its own stage-named steps when it
+passes [`steps`](#checks-in-the-finishing-job). Job ids are lowercase with hyphens, for example `test-unit`
+for the job named `Test: unit`.
 
 | Stage | Purpose |
 | --- | --- |
@@ -829,9 +832,10 @@ with hyphens, for example `test-unit` for the job named `Test: unit`.
 | `CI passed` | The last job. Gives the run its one verdict and summary with `ci-finish`. |
 
 `CI passed` is the one status check to require in branch protection. It passes only when every job in its
-`needs` passed or was skipped as allowed, and every other job of the run has finished without failing, so the
-required check never changes when jobs are added, renamed or split. A `Test: SEGMENT` job may skip only on a partial run, when its
-segment was not selected, and a job that does not test may skip when it is listed as always allowed to.
+`needs` and every check step it passes as `steps` passed or was skipped as allowed, and every other job of the
+run has finished without failing, so the required check never changes when jobs are added, renamed or split. A
+`Test: SEGMENT` job or step may skip only on a partial run, when its segment was not selected, and one that does
+not test may skip when it is listed as always allowed to.
 
 ## Actions
 
@@ -1091,8 +1095,9 @@ as the last job, `CI passed`.
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `needs` | required | The calling job's `${{ toJSON(needs) }}`. |
-| `allow-skipped` | empty | Direct job IDs in `needs` that may skip on partial runs. |
-| `allow-skipped-always` | empty | IDs and exact API names of jobs that do not test and may skip on any run. |
+| `steps` | empty | The calling job's `${{ toJSON(steps) }}`, for [checks in the finishing job](#checks-in-the-finishing-job). Empty changes nothing. |
+| `allow-skipped` | empty | Direct job IDs in `needs`, or step IDs in `steps`, that may skip on partial runs. |
+| `allow-skipped-always` | empty | IDs, and exact API names of jobs, that do not test and may skip on any run. |
 | `full` | required | `true` when `ci-scope` made this a full run, so every segment job must run, `false` otherwise. Any other value fails the run. |
 | `segments` | empty | The JSON list of segments `ci-scope` selected, used to explain skipped test segments. |
 | `scope-reason` | empty | The reason `ci-scope` gave, shown on the `Scope` row. |
@@ -1106,10 +1111,10 @@ does not itself wait for the verdict must be in its `needs`. A job that runs aft
 on the `CI passed` job, is not counted. The marker upload uses the runner's own artifact token and needs no further permission.
 
 The verdict starts from `needs`. A job that succeeded passes. A failed or cancelled job fails the run, and so
-does empty or malformed `needs` or a `full` value other than `true` or `false`. A skipped job fails the run
-unless its id is listed:
+does malformed `needs`, a run that names no job and no step, or a `full` value other than `true` or `false`.
+A skipped job fails the run unless its id is listed:
 
-- `allow-skipped` holds only IDs of direct jobs in `needs`. A skip of one of them fails a full run,
+- `allow-skipped` holds only IDs of direct jobs in `needs` or steps in `steps`. A skip of one of them fails a full run,
   even if its ID is also listed in `allow-skipped-always`.
 - `allow-skipped-always` is for jobs that do not test, such as a deploy that runs only on the default
   branch. Use the direct job ID for `needs` and the exact jobs API display name for the full-run audit.
@@ -1162,7 +1167,8 @@ repository's own code. Summary cells escape text from git or the API.
 The action writes the summary, uploads any marker, then fails the job if the verdict failed. A marker holds
 the tree and the run's link and is kept for 30 days. The `ci-passed-full-TREE` marker requires a full run,
 a passed verdict, a complete jobs audit, a summary built without fallback and a readable checkout tree.
-A full run where a job in `needs` reports `failure` uploads
+A full run where a job in `needs` or a step in `steps` reports `failure`, or where
+the job status is `failure` with `steps` given, uploads
 `ci-failed-full-TREE`, so `ci-tested-tree` does not reuse an older pass of a tree whose newest full run
 failed. A run whose only problems are cancelled or wrongly skipped jobs, and a partial run, upload no
 marker.
@@ -1179,6 +1185,67 @@ marker.
     segments: ${{ needs.scope.outputs.segments }}
     scope-reason: ${{ needs.scope.outputs.reason }}
 ```
+
+### Checks in the finishing job
+
+A short check can run as a step of the `CI passed` job, so it costs no job of its own. The job passes its
+`${{ toJSON(steps) }}` as `steps`. Without it a failed check still fails the job, but the summary reads as
+passed and a full run marks the tree as passed. A workflow whose only job is `CI passed`:
+
+```yaml
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ci-passed:
+    name: CI passed
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@<full commit sha>
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: test-secrets
+        name: 'Test: secrets'
+        if: ${{ !cancelled() }}
+        uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@<full commit sha>
+      - id: test-unit
+        name: 'Test: unit'
+        if: ${{ !cancelled() }}
+        run: make test-unit
+      - uses: APKiwiOrg/ci-workflows/.github/actions/ci-finish@<full commit sha>
+        if: ${{ always() }}
+        with:
+          needs: ${{ toJSON(needs) }}
+          steps: ${{ toJSON(steps) }}
+          full: 'true'
+```
+
+- Each step id counts like a job in `needs`, by its `outcome`, so `continue-on-error` does not hide a failure.
+  `success` passes, `failure` and `cancelled` fail, and `skipped` passes only as `allow-skipped` and
+  `allow-skipped-always` allow. No id may be in both `needs` and `steps`.
+- Give every check step an id. A step without an id is not in `steps`, so only the job status covers it: any
+  status but `success` fails the verdict, which then says to look at the job log. A check that skips without an
+  id goes unseen.
+- Every other step with an id counts too. One that skips by design, such as an upload that runs only after a
+  failure, goes in `allow-skipped-always`, or does without its id.
+- `if: ${{ !cancelled() }}` runs each check after an earlier one failed. Without it the later checks are
+  skipped, which fails them as well.
+- The `ci-finish` step runs under `if: ${{ always() }}` and has no stage name.
+- Each step with a stage name gets a summary row before `CI passed`. The jobs API gives the row its name and
+  time, and can lag behind the job. A step it has not finished reads `Passed` with no time when the job status
+  and every outcome in `steps` are `success`, else `Not reported`. The API reports a failure under
+  `continue-on-error` as passed, so such a step gets a second row under its id. When the API cannot be read,
+  the summary has one row per step id.
 
 ### Example workflow
 

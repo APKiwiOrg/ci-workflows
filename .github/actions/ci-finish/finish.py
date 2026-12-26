@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
 """Give a CI run one verdict and one summary, and prepare the tested-tree marker of a full run.
 
-The verdict starts from the calling job's `needs`: a job that failed or was cancelled fails the run, and
-input that is not a JSON object naming at least one job fails it, as does a `full` input other than true or
-false. A skipped job fails it unless its id is in the segment list on a run that is not full, or in the
-always-allowed list and not the segment list. Every available API row is audited. A full run requires
+The verdict starts from the calling job's `needs`: a job that failed or was cancelled fails the run, and so
+does a `needs` input that is not a JSON object, or a `full` input other than true or false. The optional
+`steps` input holds the finishing job's own steps context. Each step id counts like a job, by its outcome, and
+no id may name both. Steps without an id are absent from it, so with `steps` the job status must be success
+too. A run that names no job and no step fails. A skipped job or step fails it unless its id is in the segment
+list on a run that is not full, or in the always-allowed list and not the segment list. Every available API
+row but the finishing job's is audited. A full run requires
 every other job to complete with success or an explicitly allowed skip. Unreadable data fails a full run.
 On a partial run, only known failures and identifiable unfinished jobs add to the needs verdict. The
 current check run ID identifies the finishing job. Without a match, a partial run cannot tell which
 unfinished row is its own, but still counts completed failures. A full re-run must account for every
 job name from the first attempt. Summary fallback preserves the verdict.
 
+The jobs API names and times the summary rows. It names a step but not its id, and can lag behind the
+finishing job's own steps, so their part of the verdict comes from `steps` and the job status alone.
+
 A full run that passed prepares the ci-passed-full-TREE marker, but only when the jobs API was read, since
 otherwise a job missing from `needs` could have failed unseen. A full run that failed with at least one job
-in `needs` reporting `failure` prepares ci-failed-full-TREE instead, so ci-tested-tree knows a newer full run
-of the tree failed. A run whose only problems are cancelled or wrongly skipped jobs prepares neither.
+in `needs` or a step reporting `failure`, or a failed job status with `steps`, prepares ci-failed-full-TREE
+instead, so ci-tested-tree knows a newer full run of the tree failed. A run whose only problems are cancelled or
+wrongly skipped jobs or steps prepares neither.
 
 Inputs come from the environment: CI_FINISH_NEEDS, CI_FINISH_ALLOW_SKIPPED, CI_FINISH_ALLOW_SKIPPED_ALWAYS,
 CI_FINISH_FULL, CI_FINISH_SEGMENTS, CI_FINISH_SCOPE_REASON, CI_FINISH_TITLE, CI_FINISH_CHECK_RUN_ID,
-CI_API_TOKEN and the runner's GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_EVENT_NAME,
-GITHUB_SERVER_URL,
+CI_FINISH_STEPS, CI_FINISH_JOB_STATUS, CI_API_TOKEN and the runner's GITHUB_REPOSITORY, GITHUB_RUN_ID,
+GITHUB_RUN_ATTEMPT, GITHUB_EVENT_NAME, GITHUB_SERVER_URL,
 GITHUB_API_URL, GITHUB_STEP_SUMMARY, GITHUB_OUTPUT and RUNNER_TEMP. The summary is appended to
 GITHUB_STEP_SUMMARY and the outputs passed, upload, tree, artifact and marker to GITHUB_OUTPUT. The script
 itself always exits 0, so the action's upload and verdict steps still run. Python 3.8 or later, standard
@@ -49,6 +56,8 @@ FAILING_CONCLUSIONS = ("failure", "timed_out", "cancelled", "action_required", "
 # A job that never started has no runner and no steps, and ends skipped or cancelled with its run.
 UNSTARTED_CONCLUSIONS = ("skipped", "cancelled")
 NOT_AN_OBJECT = "needs input is not a JSON object"
+BAD_STEPS = "steps input is not a JSON object"
+NOT_REPORTED = "Not reported"
 BAD_FULL = "full input is not true or false"
 NOT_AFFECTED = "Not affected by this change"
 JOBS_PER_PAGE = 100
@@ -79,6 +88,7 @@ ICONS = {
     "Cancelled": "\U0001F534",
     "Skipped": "\u26AA",
     "Running": "\U0001F504",
+    NOT_REPORTED: "\u2754",
 }
 
 
@@ -102,15 +112,21 @@ class Outcome(NamedTuple):
     artifact: str = ""
 
 
-def parse_needs(needs):
+def parse_object(value):
     # type: (Any) -> Optional[dict]
-    """The needs object, from JSON text or already parsed, or None when it is not a JSON object."""
-    if isinstance(needs, str):
+    """The needs or steps object, from JSON text or already parsed, or None when it is not a JSON object."""
+    if isinstance(value, str):
         try:
-            needs = json.loads(needs)
+            value = json.loads(value)
         except ValueError:
             return None
-    return needs if isinstance(needs, dict) else None
+    return value if isinstance(value, dict) else None
+
+
+def given_steps(env):
+    # type: (dict) -> Optional[str]
+    """The steps input, or None when the caller passed none."""
+    return env.get("CI_FINISH_STEPS", "").strip() or None
 
 
 def parse_allowed(text, api_names=False):
@@ -127,37 +143,77 @@ def parse_allowed(text, api_names=False):
     return set(values) if all(_JOB_ID.fullmatch(name) for name in values) else None
 
 
-def verdict(needs, allowed, always=(), full=False):
-    # type: (Any, Iterable[str], Iterable[str], bool) -> Tuple[bool, List[str]]
-    """Returns (passed, problems). Passed only when every job in needs succeeded or was an allowed skip.
-    `allowed` excuses a skip only on a run that is not full, `always` on any run."""
-    parsed = parse_needs(needs)
-    if parsed is None:
-        return False, [NOT_AN_OBJECT]
-    if not parsed:
-        return False, ["needs input names no jobs"]
+def _entry_problems(entries, key, excused, segment_jobs):
+    # type: (dict, str, Set[str], Set[str]) -> List[str]
+    """The problems of the jobs or steps in entries, each reporting under key."""
+    problems = []
+    for name, entry in entries.items():
+        result = entry.get(key) if isinstance(entry, dict) else None
+        if result == "success" or (result == "skipped" and name in excused):
+            continue
+        if result == "skipped" and name in segment_jobs:
+            problems.append("%s was skipped on a full run" % name)
+        elif result in ("failure", "cancelled", "skipped"):
+            problems.append("%s: %s" % (name, result))
+        else:
+            problems.append("%s: no recognised %s" % (name, key))
+    return problems
+
+
+def verdict(needs, allowed, always=(), full=False, steps=None):
+    # type: (Any, Iterable[str], Iterable[str], bool, Any) -> Tuple[bool, List[str]]
+    """Returns (passed, problems). Passed only when every job in needs and step in steps succeeded or was an
+    allowed skip. `allowed` excuses a skip only on a run that is not full, `always` on any run."""
+    jobs = parse_object(needs)
+    checks = None if steps is None else parse_object(steps)
+    problems = []
+    if jobs is None:
+        problems.append(NOT_AN_OBJECT)
+    if steps is not None and checks is None:
+        problems.append(BAD_STEPS)
+    if jobs == {} and steps is None:
+        problems.append("needs input names no jobs")
+    elif jobs == {} and checks == {}:
+        problems.append("needs and steps inputs name nothing")
+    jobs, checks = jobs or {}, checks or {}
     segment_jobs = set(allowed)
     # The segment rule wins for an id in both lists, so a full run never passes with a segment job skipped.
     excused = (set(always) - segment_jobs) | (set() if full else segment_jobs)
-    problems = []
-    for job_id, entry in parsed.items():
-        result = entry.get("result") if isinstance(entry, dict) else None
-        if result == "success" or (result == "skipped" and job_id in excused):
-            continue
-        if result == "skipped" and job_id in segment_jobs:
-            problems.append("%s was skipped on a full run" % job_id)
-        elif result in ("failure", "cancelled", "skipped"):
-            problems.append("%s: %s" % (job_id, result))
-        else:
-            problems.append("%s: no recognised result" % job_id)
+    problems += _entry_problems(jobs, "result", excused, segment_jobs)
+    problems += _entry_problems(checks, "outcome", excused, segment_jobs)
+    problems += ["%s is in both needs and steps, so an allow list entry would be ambiguous. Rename the step." % name
+                 for name in checks if name in jobs]
     return not problems, problems
 
 
-def any_failure(needs):
-    # type: (Any) -> bool
-    """True when at least one job in needs reports `failure`, as opposed to only cancelled or skipped."""
-    parsed = parse_needs(needs) or {}
-    return any(isinstance(entry, dict) and entry.get("result") == "failure" for entry in parsed.values())
+def job_status_problems(status, steps):
+    # type: (str, Any) -> List[str]
+    """The problem of a finishing job that is not succeeding, unless a step with an id already explains it."""
+    if status == "success":
+        return []
+    # continue-on-error leaves the conclusion at success, and such a step cannot have failed the job.
+    if status in ("failure", "cancelled") and any(
+            isinstance(entry, dict) and entry.get("outcome") == status and entry.get("conclusion") != "success"
+            for entry in (parse_object(steps) or {}).values()):
+        return []
+    if status == "failure":
+        return ["job status is failure and no step with an id explains it, so a step without an id failed. "
+                "Look at the job log."]
+    return ["job status is %s and no step with an id explains it. Look at the job log for a step without an id."
+            % (status or "unknown")]
+
+
+def _reports(entries, key, result):
+    # type: (Any, str, str) -> List[str]
+    return [name for name, entry in (parse_object(entries) or {}).items()
+            if isinstance(entry, dict) and entry.get(key) == result]
+
+
+def any_failure(needs, steps=None, job_status=""):
+    # type: (Any, Any, str) -> bool
+    """True when a job, a step or the finishing job reports `failure`, not only cancelled or skipped."""
+    return bool(job_status == "failure" or _reports(needs, "result", "failure")
+                or _reports(steps, "outcome", "failure"))
 
 
 def job_names(jobs):
@@ -261,50 +317,80 @@ def _row(stage, item, segments, scope_reason):
     return Row(stage, word, _seconds(item, word), _detail(stage, word, segments, scope_reason))
 
 
+def _stage_steps(job):
+    # type: (dict) -> List[dict]
+    return [s for s in (job.get("steps") or []) if isinstance(s, dict) and _STAGE.fullmatch(str(s.get("name")))]
+
+
 def rows(jobs, own_id, segments, scope_reason):
     # type: (Sequence[dict], Optional[int], Optional[Sequence[str]], str) -> List[Row]
-    """One row per stage-named job, else per stage-named step, else one Other row. The job running this
-    action is left out, since its row is the verdict and comes last."""
+    """One row per stage-named job, followed by one per `Test: SEGMENT` step of it. Any other job gives one row
+    per stage-named step, else one Other row. The job running this action is left out, since its row is the
+    verdict and comes last."""
     table = []
     for job in jobs:
         if not isinstance(job, dict) or (own_id is not None and job.get("id") == own_id):
             continue
         stage = stage_of(job.get("name"))
+        steps = _stage_steps(job)
         if stage:
             table.append(_row(stage, job, segments, scope_reason))
-            continue
-        steps = [s for s in (job.get("steps") or [])
-                 if isinstance(s, dict) and _STAGE.fullmatch(str(s.get("name")))]
-        if steps:
-            table.extend(_row(s["name"], s, segments, scope_reason) for s in steps)
-        else:
+            steps = [s for s in steps if s["name"].startswith("Test: ") and s["name"] != stage]
+        elif not steps:
             table.append(_row("Other: %s" % job.get("name"), job, segments, scope_reason))
+        table.extend(_row(s["name"], s, segments, scope_reason) for s in steps)
     return table
 
 
-def needs_rows(needs):
-    # type: (Any) -> List[Row]
-    """The fallback when the jobs API cannot be read: one row per job id with its result and no time."""
-    parsed = parse_needs(needs) or {}
+def id_rows(entries, key):
+    # type: (Any, str) -> List[Row]
+    """The fallback without the jobs API: one row per job or step id with its result and no time."""
     table = []
-    for job_id, entry in parsed.items():
-        result = entry.get("result") if isinstance(entry, dict) else None
-        table.append(Row(str(job_id), WORDS.get(result, "Failed") if isinstance(result, str) else "Failed",
+    for name, entry in (parse_object(entries) or {}).items():
+        result = entry.get(key) if isinstance(entry, dict) else None
+        table.append(Row(str(name), WORDS.get(result, "Failed") if isinstance(result, str) else "Failed",
                          None, ""))
     return table
 
 
-def table(needs, jobs, own_id, segments, scope_reason, passed, now):
-    # type: (Any, Optional[Sequence[dict]], Optional[int], Optional[Sequence[str]], str, bool, datetime.datetime)
-    # -> List[Row]
+def own_rows(own, steps, job_status, segments, scope_reason):
+    # type: (Optional[dict], str, str, Optional[Sequence[str]], str) -> List[Row]
+    """The rows of the finishing job's own stage-named steps, or one per step id when the API lists no steps."""
+    if not own or not own.get("steps"):
+        return id_rows(steps, "outcome")
+    entries = parse_object(steps)
+    succeeded = (job_status == "success" and entries is not None
+                 and len(_reports(entries, "outcome", "success")) == len(entries))
+    table = []
+    for step in _stage_steps(own):
+        name = step["name"]
+        if name == DEFAULT_JOB_NAME:
+            continue
+        if step.get("conclusion") is not None:
+            table.append(_row(name, step, segments, scope_reason))
+            continue
+        word = "Passed" if succeeded else NOT_REPORTED
+        table.append(Row(name, word, None, _detail(name, word, segments, scope_reason)))
+    # The API reports a failure under continue-on-error as a success, and no step row can be matched to an id.
+    masked = set(_reports(entries, "conclusion", "success"))
+    table.extend(Row(name, "Failed", None, "Failed under continue-on-error")
+                 for name in _reports(entries, "outcome", "failure") if name in masked)
+    return table
+
+
+def table(needs, jobs, own_id, segments, scope_reason, passed, now, steps=None, job_status=""):
+    # type: (Any, Optional[Sequence[dict]], Optional[int], Optional[Sequence[str]], str, bool, datetime.datetime,
+    #        Optional[str], str) -> List[Row]
     """Every row of the summary. jobs is None when the API could not be read."""
+    own = None
     if jobs is None:
-        body = needs_rows(needs)
-        own = None
+        body = id_rows(needs, "result") + id_rows(steps, "outcome")
     else:
         body = rows(jobs, own_id, segments, scope_reason)
         own = next((j for j in jobs if own_id is not None and isinstance(j, dict)
                     and j.get("id") == own_id), None)
+        if steps is not None:
+            body += own_rows(own, steps, job_status, segments, scope_reason)
     started = github_api.parse_time(own.get("started_at")) if own else None
     seconds = max(0.0, (now - started).total_seconds()) if started else None
     return body + [Row(DEFAULT_JOB_NAME, "Passed" if passed else "Failed", seconds, "")]
@@ -354,8 +440,10 @@ def render(title, event, passed, rows, footer, seconds=None):
     line = result + (" in %s." % duration(seconds) if seconds is not None else ".")
     tests = [row for row in rows if row[0].startswith("Test: ")]
     if tests:
-        ran = sum(1 for row in tests if row[1] != "Skipped")
-        line += " Ran %d of %d test segment%s." % (ran, len(tests), "" if len(tests) == 1 else "s")
+        unknown = sum(1 for row in tests if row[1] == NOT_REPORTED)
+        ran = sum(1 for row in tests if row[1] not in ("Skipped", NOT_REPORTED))
+        line += " Ran %d of %d test segment%s%s." % (
+            ran, len(tests), "" if len(tests) == 1 else "s", ", %d not reported" % unknown if unknown else "")
     out = ["## %s, %s" % (title, event), "", line, "",
            "| Stage | Result | Time | Detail |", "| --- | --- | --- | --- |"]
     for stage, word, row_seconds, detail in rows:
@@ -555,12 +643,15 @@ def _verdict_from(env, full):
     if always is None:
         problems.append("[invalid-allow-list] Invalid allow-skipped-always input. "
                         "Use job IDs or a JSON array of strings.")
-    _, needs_problems = verdict(env.get("CI_FINISH_NEEDS", ""), allowed or (), always or (), full is True)
-    return problems + needs_problems, always or set()
+    steps = given_steps(env)
+    _, found = verdict(env.get("CI_FINISH_NEEDS", ""), allowed or (), always or (), full is True, steps)
+    if steps is not None:
+        found += job_status_problems(env.get("CI_FINISH_JOB_STATUS", ""), steps)
+    return problems + found, always or set()
 
 
-def marker_for(full, passed, needs, tree_of, jobs_read=True):
-    # type: (bool, bool, Any, Callable[[], Optional[str]], bool) -> Tuple[str, str, List[str]]
+def marker_for(full, passed, failed, tree_of, jobs_read=True):
+    # type: (bool, bool, bool, Callable[[], Optional[str]], bool) -> Tuple[str, str, List[str]]
     """Returns (artifact, tree, notes). The artifact is empty when no marker is due or the tree is unreadable.
     A pass is marked only when the jobs API was read, so no job missing from needs failed unseen."""
     if not full:
@@ -569,7 +660,7 @@ def marker_for(full, passed, needs, tree_of, jobs_read=True):
         return "", "", ["Jobs audit or summary unavailable, so no tested-tree marker is uploaded."]
     if passed:
         prefix = MARKER_PREFIX
-    elif any_failure(needs):
+    elif failed:
         prefix = FAILED_MARKER_PREFIX
     else:
         return "", "", []
@@ -585,6 +676,8 @@ def marker_for(full, passed, needs, tree_of, jobs_read=True):
 def finish(env, fetch, tree_of, now):
     # type: (dict, github_api.Fetch, Callable[[], Optional[str]], datetime.datetime) -> Outcome
     needs = env.get("CI_FINISH_NEEDS", "")
+    steps = given_steps(env)
+    job_status = "" if steps is None else env.get("CI_FINISH_JOB_STATUS", "")
     full_input = parse_full(env.get("CI_FINISH_FULL"))
     full = full_input is True
     problems, allowed_names = _verdict_from(env, full_input)
@@ -631,7 +724,7 @@ def finish(env, fetch, tree_of, now):
     try:
         all_rows = table(needs, jobs if jobs_read else None, own_id,
                          _string_list(env.get("CI_FINISH_SEGMENTS", "")), env.get("CI_FINISH_SCOPE_REASON", ""),
-                         passed, now)
+                         passed, now, steps, job_status)
         starts = [github_api.parse_time(j.get("started_at")) for j in jobs if isinstance(j, dict)] if jobs_read else []
         starts = [s for s in starts if s is not None]
         seconds = max(0.0, (now - min(starts)).total_seconds()) if starts else None
@@ -639,10 +732,11 @@ def finish(env, fetch, tree_of, now):
     except Exception as error:  # noqa: BLE001 Keep the audited verdict and withhold any pass marker.
         notes.append("Summary detail failed: " + type(error).__name__)
         jobs_read = False
-        plain = table(needs, None, own_id, None, "", passed, now)
+        plain = table(needs, None, own_id, None, "", passed, now, steps)
         summary = render(title, event, passed, plain, "not recorded")
 
-    artifact, tree, marker_notes = marker_for(full, passed, needs, tree_of, jobs_read)
+    artifact, tree, marker_notes = marker_for(full, passed, any_failure(needs, steps, job_status), tree_of,
+                                              jobs_read)
     return Outcome(passed, problems, summary, bool(artifact), tree, notes + marker_notes, artifact)
 
 
