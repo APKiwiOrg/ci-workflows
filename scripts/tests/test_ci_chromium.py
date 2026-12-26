@@ -57,7 +57,8 @@ class ChromiumTests(unittest.TestCase):
                 time.sleep(0.02)
 
     def run_script(self, *args, stubs=True, starts_from=1, browser_exit=0, packages_after_sleep=""):
-        if stubs:
+        # Once for a test, because the install left in the background could read a stub while a second write has it empty.
+        if stubs and not (self.root / "bin/npx").exists():
             for name, text in (("npx", NPX), ("node", NODE), ("sleep", SLEEP)):
                 (self.root / "bin" / name).write_text(text)
                 (self.root / "bin" / name).chmod(0o755)
