@@ -424,7 +424,7 @@ describe('the sql stage', () => {
 describe('the template stage', () => {
   // The plan of the template tells what it was given, and its steps take turns with those of the site.
   const plan = `import { writeFileSync } from 'node:fs'
-export function planChecks({ sqlTests, ...context }) {
+export async function planChecks({ sqlTests, ...context }) {
   writeFileSync('context.json', JSON.stringify(context))
   return context.checks.map((name) => ({ group: 'template', name, run: name === 'sql of a site' ? sqlTests : ({ exec }) => exec({ command: 'npm', args: [name] }) }))
 }

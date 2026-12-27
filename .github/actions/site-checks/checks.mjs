@@ -192,23 +192,24 @@ function auditSteps({ root }) {
   }]
 }
 
-// The template's own checks, from the file that only its checkout has. They take turns with the site's under one count of the cores.
-function templateSteps({ root, env, stages, template }) {
-  return template({
+/** The template's own checks, from the file that only its checkout has. */
+async function templateChecks(root, env, stages) {
+  const { planChecks } = await import(pathToFileURL(join(root, 'scripts/site-template/ci-checks.mjs')))
+  return planChecks({
     root, stages, checks: JSON.parse(env.TEMPLATE_CHECKS), folder: join(env.RUNNER_TEMP, 'new-sites'), built: env.BUILT === 'true',
     chromium: { command: 'sh', args: [env.CHROMIUM, 'wait'] }, sqlTests: sqlTests(env),
   })
 }
 
-const STAGES = { site: siteSteps, browser: browserSteps, sql: sqlSteps, infra: infraSteps, audit: auditSteps, template: templateSteps }
+const STAGES = { site: siteSteps, browser: browserSteps, sql: sqlSteps, infra: infraSteps, audit: auditSteps, template: ({ template }) => template }
 
-/** Every step of these stages on a machine with this many cores. */
+/** Every step of these stages on a machine with this many cores. `template` holds the steps of the template stage. */
 export function planSteps(stages, { root, env, cores, template }) {
   if (!Array.isArray(stages) || stages.length === 0 || stages.some((stage) => !Object.hasOwn(STAGES, stage))) {
     throw new Error(`stages must name some of ${Object.keys(STAGES).join(', ')}: ${JSON.stringify(stages)}`)
   }
   const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  return stages.flatMap((stage) => STAGES[stage]({ root, env, stages, scripts, template, share: shares(cores) }))
+  return stages.flatMap((stage) => STAGES[stage]({ root, env, scripts, template, share: shares(cores) }))
 }
 
 async function main(env) {
@@ -221,7 +222,7 @@ async function main(env) {
     console.error('The browser tests did not run, because the job has no build for them.')
     if (stages.length === 0) return 1
   }
-  const { planChecks: template } = stages.includes('template') ? await import(pathToFileURL(join(root, 'scripts/site-template/ci-checks.mjs'))) : {}
+  const template = Array.isArray(stages) && stages.includes('template') ? await templateChecks(root, env, stages) : []
   return runSteps(planSteps(stages, { root, env, cores, template }), { title: 'Site checks', cores })
 }
 
