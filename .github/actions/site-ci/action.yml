@@ -53,12 +53,12 @@ runs:
         persist-credentials: false
 
     - id: scope
-      uses: APKiwiOrg/ci-workflows/.github/actions/ci-scope@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-scope
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-scope@16900764a073a23c5cad11196aad41b6785be9a5 # ci-workflows ci-scope
 
     # The nightly run is a workflow of its own with the same checks, so its passes and failures count too.
     - id: tested
       if: github.event_name == 'push' || github.event_name == 'schedule'
-      uses: APKiwiOrg/ci-workflows/.github/actions/ci-tested-tree@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-tested-tree
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-tested-tree@16900764a073a23c5cad11196aad41b6785be9a5 # ci-workflows ci-tested-tree
       with:
         workflow: .github/workflows/ci.yml .github/workflows/ci-nightly.yml
 
@@ -70,7 +70,7 @@ runs:
 
     - name: 'Test: config'
       id: config
-      uses: APKiwiOrg/ci-workflows/.github/actions/site-config@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows site-config
+      uses: APKiwiOrg/ci-workflows/.github/actions/site-config@16900764a073a23c5cad11196aad41b6785be9a5 # ci-workflows site-config
 
     - name: Validate selection
       id: selection
@@ -90,7 +90,7 @@ runs:
     - name: Start SQL Server and Azurite
       id: sql
       if: steps.selection.outputs.sql == 'true'
-      uses: APKiwiOrg/ci-workflows/.github/actions/site-sql@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows site-sql
+      uses: APKiwiOrg/ci-workflows/.github/actions/site-sql@16900764a073a23c5cad11196aad41b6785be9a5 # ci-workflows site-sql
 
     - name: 'Test: dashes'
       id: dashes
@@ -131,7 +131,7 @@ runs:
     - name: 'Test: secrets'
       id: secrets
       if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-      uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-secret-scan
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@16900764a073a23c5cad11196aad41b6785be9a5 # ci-workflows ci-secret-scan
 
     # A check above that failed ends the run here, before anything is installed.
     - name: Restore the npm cache
@@ -173,7 +173,7 @@ runs:
     - name: Install Chromium
       id: chromium
       if: steps.selection.outputs.build == 'true'
-      uses: APKiwiOrg/ci-workflows/.github/actions/ci-chromium@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-chromium
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-chromium@16900764a073a23c5cad11196aad41b6785be9a5 # ci-workflows ci-chromium
 
     # The build replaces the generated route types, so it ends before lint and the type check read them. A failed build
     # leaves the other checks to run. Browser fixtures intercept telemetry locally. The token is a fixture.
@@ -210,25 +210,16 @@ runs:
         process.exit(result.status ?? 1)
         NODE
 
-    # The tests measure text, and the packages bring fonts.
-    - name: Wait for the system packages
-      id: fonts
-      if: steps.selection.outputs.build == 'true'
-      shell: bash
-      env:
-        CHROMIUM: ${{ steps.chromium.outputs.script }}
-      run: sh "$CHROMIUM" wait
-
     - name: Site checks
       id: checks
       if: >-
         ${{ !cancelled() && steps.selection.outcome == 'success' && steps.selection.outputs.stages != '[]'
         && (steps.selection.outputs.packages != 'true' || steps.install.outcome == 'success') }}
-      uses: APKiwiOrg/ci-workflows/.github/actions/site-checks@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows site-checks
+      uses: APKiwiOrg/ci-workflows/.github/actions/site-checks@16900764a073a23c5cad11196aad41b6785be9a5 # ci-workflows site-checks
       with:
         stages: ${{ steps.selection.outputs.stages }}
         template-checks: ${{ steps.selection.outputs.template-checks }}
-        built: ${{ steps.fonts.outcome == 'success' }}
+        built: ${{ steps.build.outcome == 'success' }}
         has-theme: ${{ steps.config.outputs.has-theme }}
         has-catalog: ${{ steps.config.outputs.has-catalog }}
         analytics-token: ${{ steps.config.outputs.analytics == 'cloudflare' && '00000000000000000000000000000000' || '' }}
@@ -255,11 +246,11 @@ runs:
     - name: CI passed
       id: verdict
       if: ${{ always() }}
-      uses: APKiwiOrg/ci-workflows/.github/actions/ci-finish@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-finish
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-finish@16900764a073a23c5cad11196aad41b6785be9a5 # ci-workflows ci-finish
       with:
         needs: '{}'
         steps: ${{ toJSON(steps) }}
-        allow-skipped: npm-cache npm-policy install chromium build fonts checks
+        allow-skipped: npm-cache npm-policy install chromium build checks
         allow-skipped-always: tested sql browser-output
         full: ${{ steps.selection.outputs.full }}
         segments: ${{ steps.selection.outputs.stages }}

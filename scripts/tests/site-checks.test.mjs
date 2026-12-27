@@ -96,7 +96,7 @@ describe('the action hands its inputs to checks.mjs', () => {
 
 describe('each stage brings its own steps', () => {
   for (const [stage, names] of [
-    ['site', siteNames], ['browser', ['browser']], ['sql', ['sql']], ['infra', ['infra']], ['audit', ['audit']],
+    ['site', siteNames], ['browser', ['browser packages', 'browser']], ['sql', ['sql']], ['infra', ['infra']], ['audit', ['audit']],
   ]) {
     test(`the ${stage} stage alone runs ${names.join(', ')}`, () => {
       assert.deepEqual(runChecks({ stages: [stage] }).names, names)
@@ -105,7 +105,7 @@ describe('each stage brings its own steps', () => {
 
   test('every stage together runs every step once', () => {
     const result = runChecks({ stages: ['site', 'browser', 'sql', 'infra', 'audit'], packages: ['api', 'importer', 'catalog-mcp'] })
-    assert.deepEqual(result.names, [...siteNames.toSpliced(-1, 0, 'catalog mcp'), 'browser', 'sql', 'infra', 'audit'])
+    assert.deepEqual(result.names, ['browser packages', ...siteNames.toSpliced(-1, 0, 'catalog mcp'), 'browser', 'sql', 'infra', 'audit'])
   })
 
   for (const [label, options, names, calls] of [
@@ -140,7 +140,7 @@ describe('each stage brings its own steps', () => {
 
   test('the unit tests of a catalog wait for the system packages', () => {
     const result = runChecks({ catalog: 'true' })
-    assert.deepEqual(result.names, ['lint and types', 'browser packages', ...siteNames.slice(1)])
+    assert.deepEqual(result.names, ['browser packages', ...siteNames])
     assert.deepEqual(result.step('unit').needs, ['browser packages'])
     assert.ok(result.calls.includes('sh /action/chromium.sh wait'))
     assert.ok(result.calls.indexOf('sh /action/chromium.sh wait') < result.calls.indexOf(unitCall))
@@ -233,8 +233,17 @@ describe('the browser stage', () => {
     for (const [env, workers] of [[{}, '16'], [{ STUB_GRANT: '7' }, '7']]) {
       const result = runChecks({ stages: ['browser'], env })
       assert.equal(result.status, 0, result.stderr)
-      assert.deepEqual(result.lines, [['npm run test:e2e', 'fixture', workers, 'unset', 'unset']])
+      assert.deepEqual(result.calls, ['sh /action/chromium.sh wait', 'npm run test:e2e'])
+      assert.deepEqual(result.lines.at(-1), ['npm run test:e2e', 'fixture', workers, 'unset', 'unset'])
     }
+  })
+
+  // Without their fonts every text has another width.
+  test('does not start without the system packages, and the other checks still run', () => {
+    const result = runChecks({ stages: ['site', 'browser'], failing: ['sh /action/chromium.sh wait'] })
+    assert.equal(result.status, 1)
+    assert.deepEqual(result.failed, ['browser packages', 'browser'])
+    assert.deepEqual(result.calls.filter((call) => !call.includes('chromium')), siteCalls)
   })
 
   test('comes last and may take longer than other steps', () => {
@@ -289,7 +298,7 @@ describe('the large steps share the cores of the machine', () => {
   test('on two cores they take turns, and only the short steps run beside them', () => {
     const { step, steps } = planned(2)
     for (const name of large) assert.equal(step(name).leastCores, 2, name)
-    assert.deepEqual(steps.filter(({ leastCores }) => leastCores !== 2).map(({ name }) => name), ['route types', 'browser packages', 'theme', 'shell tests'])
+    assert.deepEqual(steps.filter(({ leastCores }) => leastCores !== 2).map(({ name }) => name), ['browser packages', 'route types', 'theme', 'shell tests'])
   })
 
   // SQL Server holds the memory that lint needs there.
