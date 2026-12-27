@@ -1,0 +1,267 @@
+name: site-ci
+description: Run the whole CI of a site as the steps of one job and give its verdict.
+
+# One job, because a job is billed for whole minutes and each one has a checkout, an install and a build of its own. The calling
+# job is named `CI passed`. The jobs API lists none of the steps here, so each has an id, which the verdict at the end counts.
+
+inputs:
+  runner:
+    description: The runner class of the calling job, `vars.CI_RUNNER_HEAVY`, checked before anything is checked out
+    required: true
+  title:
+    description: Heading of the run summary, empty for the repository's name followed by CI
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # First, before any checkout, so a runner it refuses never holds the caller's code. No fleet label has a slash, so
+    # this allowlist refuses every fleet label. Visibility comes from the API because a scheduled caller's event carries
+    # no repository.
+    - name: Check runners
+      id: runners
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CLASSES: heavy
+        CI_RUNNER_HEAVY: ${{ inputs.runner }}
+      run: |
+        set -eu
+        visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+        for class in $CLASSES; do
+          name="CI_RUNNER_$(printf '%s' "$class" | tr '[:lower:]' '[:upper:]')"
+          value=$(printenv "$name" || true)
+          if [ -z "$value" ] || [[ "$value" =~ ^ubuntu-(slim|[0-9]+\.[0-9]+(-arm)?)$ ]]; then
+            continue
+          fi
+          if [[ ! "$value" =~ ^[a-z][a-z0-9-]*(/[a-z_]+=[A-Za-z0-9_.,-]+)+$ ]]; then
+            echo "$name must be empty, a GitHub-hosted ubuntu image or a packed provider label such as machine/cpu=2/tenancy=spot." >&2
+            exit 1
+          fi
+          if [ "$visibility" != private ] && [ "$visibility" != internal ]; then
+            echo "$name names a paid runner, which needs a private calling repository." >&2
+            exit 1
+          fi
+        done
+
+    # The whole history with its files, for the secret scan.
+    - id: checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+
+    - id: scope
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-scope@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-scope
+
+    # The nightly run is a workflow of its own with the same checks, so its passes and failures count too.
+    - id: tested
+      if: github.event_name == 'push' || github.event_name == 'schedule'
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-tested-tree@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-tested-tree
+      with:
+        workflow: .github/workflows/ci.yml .github/workflows/ci-nightly.yml
+
+    - id: node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version-file: .nvmrc
+        package-manager-cache: false
+
+    - name: 'Test: config'
+      id: config
+      uses: APKiwiOrg/ci-workflows/.github/actions/site-config@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows site-config
+
+    - name: Validate selection
+      id: selection
+      shell: bash
+      env:
+        SCOPE_FULL: ${{ steps.scope.outputs.full }}
+        SCOPE_SEGMENTS: ${{ steps.scope.outputs.segments }}
+        SCOPE_REASON: ${{ steps.scope.outputs.reason }}
+        SCOPE_CHANGED: ${{ steps.scope.outputs.changed }}
+        TREE_REUSE: ${{ steps.tested.outputs.reuse }}
+        TREE_REASON: ${{ steps.tested.outputs.reason }}
+        TREE_RUN_URL: ${{ steps.tested.outputs.run-url }}
+        HAS_ACCOUNTS: ${{ steps.config.outputs.has-accounts }}
+      run: node "$GITHUB_ACTION_PATH/select.mjs"
+
+    # In the background, so the images load beside the other steps.
+    - name: Start SQL Server and Azurite
+      id: sql
+      if: steps.selection.outputs.sql == 'true'
+      uses: APKiwiOrg/ci-workflows/.github/actions/site-sql@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows site-sql
+
+    - name: 'Test: dashes'
+      id: dashes
+      if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+      shell: bash
+      run: sh scripts/check-dashes.sh --tree
+
+    - name: 'Test: prose'
+      id: prose
+      if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+      shell: bash
+      run: sh scripts/check-prose.sh --tree
+
+    - name: 'Test: scratch docs'
+      id: scratch
+      if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+      shell: bash
+      run: sh scripts/check-scratch.sh --tree
+
+    - name: 'Test: agent instruction budget'
+      id: instructions
+      if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+      shell: bash
+      run: sh scripts/check-agent-instructions.sh --tree
+
+    # A synced site carries a lock and the checker that hashes its template-managed files against it.
+    - name: 'Test: site template drift'
+      id: drift
+      if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+      shell: bash
+      run: |
+        if [ -f site-template.lock.json ]; then
+          node scripts/check-site-template.mjs
+        else
+          echo "Site template drift: no site-template.lock.json, skipping"
+        fi
+
+    - name: 'Test: secrets'
+      id: secrets
+      if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-secret-scan
+
+    # A check above that failed ends the run here, before anything is installed.
+    - name: Restore the npm cache
+      id: npm-cache
+      if: steps.selection.outputs.packages == 'true'
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+        cache-dependency-path: '**/package-lock.json'
+
+    - name: npm install policy
+      id: npm-policy
+      if: steps.selection.outputs.packages == 'true'
+      shell: bash
+      run: node scripts/check-npm-policy.mjs
+
+    # Both before lint, because the API files are linted with their own types.
+    - name: Install
+      id: install
+      if: steps.selection.outputs.packages == 'true'
+      shell: bash
+      env:
+        SITE: ${{ steps.selection.outputs.site }}
+        API: ${{ steps.selection.outputs.api }}
+      run: |
+        if [ "$API" = true ] && [ -d api ]; then
+          npm ci --prefix api &
+          api=$!
+        fi
+        if [ "$SITE" = true ]; then
+          npm ci
+        fi
+        if [ -n "${api-}" ]; then
+          wait "$api"
+        fi
+
+    # Before the build, so its system packages go in beside it.
+    - name: Install Chromium
+      id: chromium
+      if: steps.selection.outputs.build == 'true'
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-chromium@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-chromium
+
+    # The build replaces the generated route types, so it ends before lint and the type check read them. A failed build
+    # leaves the other checks to run. Browser fixtures intercept telemetry locally. The token is a fixture.
+    - name: Build
+      id: build
+      if: steps.selection.outputs.build == 'true'
+      shell: bash
+      env:
+        ANALYTICS: ${{ steps.config.outputs.analytics }}
+        ANALYTICS_TEST_TOKEN: '00000000000000000000000000000000'
+        APP_LOCATION: ${{ steps.config.outputs.app-location }}
+      run: |
+        if [ "$ANALYTICS" = cloudflare ]; then
+          export VITE_CLOUDFLARE_ANALYTICS_TOKEN="$ANALYTICS_TEST_TOKEN"
+        else
+          unset VITE_CLOUDFLARE_ANALYTICS_TOKEN
+        fi
+        npm run build
+        node --input-type=module <<'NODE'
+        import { realpathSync } from 'node:fs'
+        import { resolve, sep } from 'node:path'
+        import { spawnSync } from 'node:child_process'
+        const checkout = realpathSync(process.cwd())
+        function inside(path) {
+          if (!path.startsWith(`${checkout}${sep}`)) {
+            console.error(`Asset path resolves outside checkout: ${process.env.APP_LOCATION}`)
+            process.exit(1)
+          }
+          return path
+        }
+        const path = inside(realpathSync(inside(resolve(checkout, process.env.APP_LOCATION))))
+        const result = spawnSync(process.execPath, ['scripts/check-assets.mjs', path], { stdio: 'inherit' })
+        if (result.error) console.error(result.error.message)
+        process.exit(result.status ?? 1)
+        NODE
+
+    # The tests measure text, and the packages bring fonts.
+    - name: Wait for the system packages
+      id: fonts
+      if: steps.selection.outputs.build == 'true'
+      shell: bash
+      env:
+        CHROMIUM: ${{ steps.chromium.outputs.script }}
+      run: sh "$CHROMIUM" wait
+
+    - name: Site checks
+      id: checks
+      if: >-
+        ${{ !cancelled() && steps.selection.outcome == 'success' && steps.selection.outputs.stages != '[]'
+        && (steps.selection.outputs.packages != 'true' || steps.install.outcome == 'success') }}
+      uses: APKiwiOrg/ci-workflows/.github/actions/site-checks@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows site-checks
+      with:
+        stages: ${{ steps.selection.outputs.stages }}
+        template-checks: ${{ steps.selection.outputs.template-checks }}
+        built: ${{ steps.fonts.outcome == 'success' }}
+        has-theme: ${{ steps.config.outputs.has-theme }}
+        has-catalog: ${{ steps.config.outputs.has-catalog }}
+        analytics-token: ${{ steps.config.outputs.analytics == 'cloudflare' && '00000000000000000000000000000000' || '' }}
+        infra-params: ${{ steps.config.outputs.infra-params }}
+        chromium: ${{ steps.chromium.outputs.script }}
+        sql: ${{ steps.sql.outputs.script }}
+        sql-connection: ${{ steps.sql.outputs.connection }}
+
+    - name: Keep the output of failed browser tests
+      id: browser-output
+      if: ${{ !cancelled() && steps.checks.outcome == 'failure' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: browser-tests-${{ github.run_attempt }}
+        path: |
+          test-results/
+          ${{ runner.temp }}/new-sites/*/site/test-results/
+        retention-days: 7
+        if-no-files-found: ignore
+
+    # An answer that went missing leaves `full` empty, which fails the verdict. The first list may skip on a partial run alone.
+    # The second holds the steps that a full run can do without: a pull request compares no tree, a site may have no SQL
+    # tests, and only a failure leaves output to keep.
+    - name: CI passed
+      id: verdict
+      if: ${{ always() }}
+      uses: APKiwiOrg/ci-workflows/.github/actions/ci-finish@b72191982be18fff425a725ca0c6cb741dac5973 # ci-workflows ci-finish
+      with:
+        needs: '{}'
+        steps: ${{ toJSON(steps) }}
+        allow-skipped: npm-cache npm-policy install chromium build fonts checks
+        allow-skipped-always: tested sql browser-output
+        full: ${{ steps.selection.outputs.full }}
+        segments: ${{ steps.selection.outputs.stages }}
+        scope-reason: ${{ steps.selection.outputs.reason }}
+        title: ${{ inputs.title }}

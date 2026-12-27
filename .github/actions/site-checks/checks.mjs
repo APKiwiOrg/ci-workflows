@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+const BICEP_FILE = 'infra/main.bicep'
+
 const npm = (...args) => ({ command: 'npm', args })
 const runs = (...args) => ({ exec }) => exec(npm(...args))
 // Ahead of the number in the config, which suits a machine that the suite has to itself. An option and not
@@ -15,7 +17,8 @@ function shares(cores) {
   // Each `single` step fills one core and holds up to 4 GB, which is all that a machine with two cores has for it.
   if (cores < 8) {
     const single = { cores: 2, leastCores: 2 }
-    return { single, lint: single, suite: { cores: 4, leastCores: 2 }, sql: { cores: 4, leastCores: 2 }, browser: { cores, leastCores: 2 } }
+    // The longest estimate goes first, so the memory of SQL Server is free again before lint needs it.
+    return { single, lint: single, suite: { cores: 4, leastCores: 2 }, sql: { cores: 4, leastCores: 2, seconds: 600 }, browser: { cores, leastCores: 2 } }
   }
   return {
     single: {},
@@ -88,6 +91,14 @@ function siteSteps({ root, env, scripts, share }) {
         await exec(npm('test', '--prefix', 'importer'))
       },
     }] : []),
+    // Its tests load the packages of the importer.
+    ...(existsSync(join(root, 'catalog-mcp/package.json')) ? [{
+      name: 'catalog mcp', needs: ['importer'], seconds: 10, ...share.single,
+      async run({ exec }) {
+        await exec(npm('ci', '--prefix', 'catalog-mcp', '--ignore-scripts'))
+        await exec(npm('test', '--prefix', 'catalog-mcp'))
+      },
+    }] : []),
     { name: 'shell tests', seconds: 20, run: shellTests(root) },
   ]
 }
@@ -102,24 +113,25 @@ function browserSteps({ env, share }) {
   }]
 }
 
-function sqlSteps({ env, share }) {
-  return [{
-    name: 'sql', seconds: 80, ...share.sql,
-    async run({ exec }) {
-      try {
-        await exec({ command: 'bash', args: [env.SQL, 'wait'] })
-        await exec({
-          ...npm('run', 'test:sql', '--prefix', 'api'),
-          // UseDevelopmentStorage=true is the storage SDK's emulator shorthand, so no emulator key is written here.
-          env: { ACCOUNTS_SQL_TEST_SERVER: readFileSync(env.SQL_CONNECTION, 'utf8').trim(), MEDIA_BLOB_TEST_CONNECTION: 'UseDevelopmentStorage=true' },
-        })
-      } catch (error) {
-        await exec({ command: 'bash', args: [env.SQL, 'look'] }).catch(() => {})
-        throw error
-      }
-    },
-  }]
+/** Runs the SQL suite of a site against the servers of site-sql, and gives their memory back. */
+const sqlTests = (env) => async ({ exec }) => {
+  const servers = (command) => exec({ command: 'bash', args: [env.SQL, command] })
+  try {
+    await servers('wait')
+    await exec({
+      ...npm('run', 'test:sql', '--prefix', 'api'),
+      // UseDevelopmentStorage=true is the storage SDK's emulator shorthand, so no emulator key is written here.
+      env: { ACCOUNTS_SQL_TEST_SERVER: readFileSync(env.SQL_CONNECTION, 'utf8').trim(), MEDIA_BLOB_TEST_CONNECTION: 'UseDevelopmentStorage=true' },
+    })
+  } catch (error) {
+    await servers('look').catch(() => {})
+    throw error
+  } finally {
+    await servers('stop').catch(() => {})
+  }
 }
+
+const sqlSteps = ({ env, share }) => [{ name: 'sql', seconds: 80, ...share.sql, run: sqlTests(env) }]
 
 function infraSteps({ root, env }) {
   const inside = (path, label) => {
@@ -135,13 +147,13 @@ function infraSteps({ root, env }) {
     name: 'infra', seconds: 20,
     async run({ exec }) {
       const doing = (what, command) => exec(command).catch((error) => { throw new Error(`${what}\n${error.message}`) })
-      const template = fileInside(env.BICEP_FILE, 'Infrastructure template path', 'Missing infrastructure template')
+      const template = fileInside(BICEP_FILE, 'Infrastructure template path', 'Missing infrastructure template')
       const params = JSON.parse(env.INFRA_PARAMS)
       const sources = params.map((path) => fileInside(path, 'Infrastructure params path', 'Missing infrastructure params file'))
       // mkdtemp makes the folder for this user alone.
       const folder = mkdtempSync(join(tmpdir(), 'site-infra-'))
       const main = join(folder, 'main.json')
-      await doing(`Infrastructure template compilation failed: ${env.BICEP_FILE}`,
+      await doing(`Infrastructure template compilation failed: ${BICEP_FILE}`,
         { command: 'az', args: ['bicep', 'build', '--file', template, '--outfile', main] })
       for (const [index, path] of params.entries()) {
         const compiled = join(folder, `params-${index}.json`)
@@ -169,8 +181,8 @@ function checkCompiled(compiled, path) {
 // osv-scanner report instead of blocking every site. Critical ones, malware included, still fail here wherever they sit.
 // npm audit reads the lockfile, so it needs no install.
 function auditSteps({ root }) {
-  // A catalog site's importer is its own package with its own lockfile.
-  const folders = ['', 'api', 'importer'].filter((folder) => folder === '' || existsSync(join(root, folder)))
+  // A catalog site's importer and MCP server are packages of their own, each with its own lockfile.
+  const folders = ['', 'api', 'importer', 'catalog-mcp'].filter((folder) => folder === '' || existsSync(join(root, folder)))
   return [{
     name: 'audit', seconds: 5,
     run: (context) => each(folders.flatMap((folder) => [['--omit=dev', '--audit-level=high'], ['--audit-level=critical']].map((flags) => {
@@ -180,15 +192,24 @@ function auditSteps({ root }) {
   }]
 }
 
-const STAGES = { site: siteSteps, browser: browserSteps, sql: sqlSteps, infra: infraSteps, audit: auditSteps }
+/** The template's own checks, from the file that only its checkout has. */
+async function templateChecks(root, env, stages) {
+  const { planChecks } = await import(pathToFileURL(join(root, 'scripts/site-template/ci-checks.mjs')))
+  return planChecks({
+    root, stages, checks: JSON.parse(env.TEMPLATE_CHECKS), folder: join(env.RUNNER_TEMP, 'new-sites'), built: env.BUILT === 'true',
+    chromium: { command: 'sh', args: [env.CHROMIUM, 'wait'] }, sqlTests: sqlTests(env),
+  })
+}
 
-/** Every step of these stages on a machine with this many cores. */
-export function planSteps(stages, { root, env, cores }) {
+const STAGES = { site: siteSteps, browser: browserSteps, sql: sqlSteps, infra: infraSteps, audit: auditSteps, template: ({ template }) => template }
+
+/** Every step of these stages on a machine with this many cores. `template` holds the steps of the template stage. */
+export function planSteps(stages, { root, env, cores, template }) {
   if (!Array.isArray(stages) || stages.length === 0 || stages.some((stage) => !Object.hasOwn(STAGES, stage))) {
     throw new Error(`stages must name some of ${Object.keys(STAGES).join(', ')}: ${JSON.stringify(stages)}`)
   }
   const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  return stages.flatMap((stage) => STAGES[stage]({ root, env, scripts, share: shares(cores) }))
+  return stages.flatMap((stage) => STAGES[stage]({ root, env, scripts, template, share: shares(cores) }))
 }
 
 async function main(env) {
@@ -201,7 +222,8 @@ async function main(env) {
     console.error('The browser tests did not run, because the job has no build for them.')
     if (stages.length === 0) return 1
   }
-  return runSteps(planSteps(stages, { root, env, cores }), { title: 'Site checks', cores })
+  const template = Array.isArray(stages) && stages.includes('template') ? await templateChecks(root, env, stages) : []
+  return runSteps(planSteps(stages, { root, env, cores, template }), { title: 'Site checks', cores })
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

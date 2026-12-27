@@ -29,7 +29,7 @@ afterEach(removeFixtures)
  */
 function runChecks({
   stages = ['site'], packages = ['api', 'importer'], scripts = {}, shellTests = ['b.test.sh', 'a.test.sh'], theme = 'true', catalog = 'false',
-  built = 'true', token = 'fixture', chromium = '/action/chromium.sh', failing = [], servers = '0', env = {}, inputs = {}, files = {},
+  built = 'true', token = 'fixture', chromium = '/action/chromium.sh', failing = [], servers = '0', env = {}, inputs = {}, files = {}, read,
 } = {}) {
   const fixture = fixtureSite({
     'package.json': JSON.stringify({ type: 'module', scripts: { lint: 'eslint .', typecheck: 'tsc', ...scripts } }),
@@ -51,7 +51,8 @@ function runChecks({
   }, { bin, env: { CALLS: calls, FAILING: failing.join('\n'), RUNNER_TEMP: temp, ...env } })
   const lines = readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t'))
   return {
-    ...result, lines, calls: lines.map(([call]) => call),
+    ...result, lines, calls: lines.map(([call]) => call), site: fixture.site, temp,
+    ...(read ? { context: JSON.parse(readFileSync(join(fixture.site, read), 'utf8')) } : {}),
     names: result.steps?.map(({ name }) => name),
     step: (name) => result.steps.find((step) => step.name === name),
     failed: result.steps?.filter((step) => step.result !== 'passed').map(({ name }) => name),
@@ -78,7 +79,7 @@ describe('the action hands its inputs to checks.mjs', () => {
     const env = Object.fromEntries([...source.matchAll(/^ {8}([A-Z0-9_]+): \$\{\{ inputs\.([\w-]+) \}\}$/gmu)].map(([, name, input]) => [name, input]))
     assert.deepEqual(env, {
       STAGES: 'stages', BUILT: 'built', HAS_THEME: 'has-theme', HAS_CATALOG: 'has-catalog', ANALYTICS_TEST_TOKEN: 'analytics-token',
-      BICEP_FILE: 'bicep-file', INFRA_PARAMS: 'infra-params', CHROMIUM: 'chromium', SQL: 'sql', SQL_CONNECTION: 'sql-connection',
+      TEMPLATE_CHECKS: 'template-checks', INFRA_PARAMS: 'infra-params', CHROMIUM: 'chromium', SQL: 'sql', SQL_CONNECTION: 'sql-connection',
     })
     assert.deepEqual(Object.keys(actionEntries(actionPath, 'inputs')), Object.values(env))
     assert.equal(actionScript(actionPath), 'node "$GITHUB_ACTION_PATH/checks.mjs"\n')
@@ -87,7 +88,7 @@ describe('the action hands its inputs to checks.mjs', () => {
   test('only the stages are required, and every switch is off by default', () => {
     const inputs = actionEntries(actionPath, 'inputs')
     assert.match(inputs.stages, /^ {4}required: true$/mu)
-    for (const [name, value] of [['built', "'false'"], ['has-theme', "'false'"], ['has-catalog', "'false'"], ['analytics-token', "''"], ['bicep-file', 'infra/main.bicep'], ['infra-params', "'[]'"]]) {
+    for (const [name, value] of [['built', "'false'"], ['has-theme', "'false'"], ['has-catalog', "'false'"], ['analytics-token', "''"], ['template-checks', "'[]'"], ['infra-params', "'[]'"]]) {
       assert.ok(inputs[name].includes(`    required: false\n    default: ${value}`), name)
     }
   })
@@ -103,8 +104,8 @@ describe('each stage brings its own steps', () => {
   }
 
   test('every stage together runs every step once', () => {
-    const result = runChecks({ stages: ['site', 'browser', 'sql', 'infra', 'audit'] })
-    assert.deepEqual(result.names, [...siteNames, 'browser', 'sql', 'infra', 'audit'])
+    const result = runChecks({ stages: ['site', 'browser', 'sql', 'infra', 'audit'], packages: ['api', 'importer', 'catalog-mcp'] })
+    assert.deepEqual(result.names, [...siteNames.toSpliced(-1, 0, 'catalog mcp'), 'browser', 'sql', 'infra', 'audit'])
   })
 
   for (const [label, options, names, calls] of [
@@ -126,6 +127,15 @@ describe('each stage brings its own steps', () => {
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(result.calls, siteCalls)
     assert.equal(result.title, 'Site checks')
+  })
+
+  // Its tests load the packages of the importer.
+  test('the tests of the catalog MCP server run after those of the importer', () => {
+    const result = runChecks({ packages: ['importer', 'catalog-mcp'] })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(result.step('catalog mcp').needs, ['importer'])
+    assert.deepEqual(result.calls.filter((call) => call.endsWith('--prefix catalog-mcp') || call.includes('--prefix catalog-mcp ')),
+      ['npm ci --prefix catalog-mcp --ignore-scripts', 'npm test --prefix catalog-mcp'])
   })
 
   test('the unit tests of a catalog wait for the system packages', () => {
@@ -266,10 +276,12 @@ describe('the browser stage', () => {
 
 describe('the large steps share the cores of the machine', () => {
   // Each of these fills a core and holds gigabytes, or runs as many workers as it gets cores.
-  const single = ['lint', 'types', 'api types', 'importer']
+  const single = ['lint', 'types', 'api types', 'importer', 'catalog mcp']
   const large = [...single, 'unit', 'api unit', 'sql', 'browser']
   const planned = (cores) => {
-    const result = runChecks({ stages: ['site', 'browser', 'sql'], scripts: apart, catalog: 'true', env: { STUB_CORES: String(cores) } })
+    const result = runChecks({
+      stages: ['site', 'browser', 'sql'], packages: ['api', 'importer', 'catalog-mcp'], scripts: apart, catalog: 'true', env: { STUB_CORES: String(cores) },
+    })
     assert.deepEqual(result.names.filter((name) => large.includes(name)).sort(), [...large].sort())
     return result
   }
@@ -278,6 +290,14 @@ describe('the large steps share the cores of the machine', () => {
     const { step, steps } = planned(2)
     for (const name of large) assert.equal(step(name).leastCores, 2, name)
     assert.deepEqual(steps.filter(({ leastCores }) => leastCores !== 2).map(({ name }) => name), ['route types', 'browser packages', 'theme', 'shell tests'])
+  })
+
+  // SQL Server holds the memory that lint needs there.
+  test('on fewer than eight cores the SQL tests come before every other step', () => {
+    for (const cores of [2, 4]) {
+      const { step, steps } = planned(cores)
+      assert.deepEqual(steps.filter(({ seconds = 1 }) => seconds >= step('sql').seconds).map(({ name }) => name), ['sql'], String(cores))
+    }
   })
 
   test('on four cores two of the single ones fit beside each other and the browser tests may fill the machine', () => {
@@ -311,7 +331,7 @@ describe('the audit stage covers every package the site has', () => {
   for (const [label, packages, expected] of [
     ['the root alone', [], audits(null)],
     ['the root and the api', ['api'], [...audits(null), ...audits('api')]],
-    ['the root, the api and the catalog importer', ['api', 'importer'], [...audits(null), ...audits('api'), ...audits('importer')]],
+    ['the root, the api and both packages of a catalog', ['api', 'importer', 'catalog-mcp'], [...audits(null), ...audits('api'), ...audits('importer'), ...audits('catalog-mcp')]],
   ]) {
     test(`audits ${label}, production at high and everything at critical`, () => {
       const result = runChecks({ stages: ['audit'], packages })
@@ -360,7 +380,7 @@ describe('the sql stage', () => {
   test('waits for the servers and hands the suite the connection and the emulator shorthand', () => {
     const result = runChecks({ stages: ['sql'] })
     assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(result.lines, [[suite, 'unset', 'unset', connection, 'UseDevelopmentStorage=true']])
+    assert.deepEqual(result.lines.filter(([call]) => !call.startsWith('docker')), [[suite, 'unset', 'unset', connection, 'UseDevelopmentStorage=true']])
     // UseDevelopmentStorage=true is the only storage setting, so no emulator key is written anywhere.
     for (const path of [sqlScript, checksScript]) assert.doesNotMatch(readFileSync(path, 'utf8'), /AccountKey|Eby8vdM02/u)
   })
@@ -380,11 +400,61 @@ describe('the sql stage', () => {
     assert.deepEqual(result.failed, ['sql'])
   })
 
+  // Their memory serves the checks that are still to come.
+  test('stops the servers after a suite that passed and after one that failed', () => {
+    for (const failing of [[], [suite]]) {
+      const { calls, status } = runChecks({ stages: ['sql'], failing })
+      assert.equal(calls.at(-1), 'docker rm --force --volumes accounts-sql media-blob')
+      assert.equal(status, failing.length)
+    }
+  })
+
+  test('passes when only the servers do not stop', () => {
+    assert.equal(runChecks({ stages: ['sql'], failing: ['docker rm --force --volumes accounts-sql media-blob'] }).status, 0)
+  })
+
   test('keeps the failure of the suite when the look fails too', () => {
     const fixtureLook = '#!/bin/bash\n[ "$1" = look ] && exit 9\nexit 0\n'
     const result = runChecks({ stages: ['sql'], failing: [suite], files: { 'look.sh': fixtureLook }, inputs: { sql: 'look.sh' } })
     assert.equal(result.status, 1)
     assert.match(result.stdout, new RegExp(`^${suite}$`, 'mu'))
+  })
+})
+
+describe('the template stage', () => {
+  // The plan of the template tells what it was given, and its steps take turns with those of the site.
+  const plan = `import { writeFileSync } from 'node:fs'
+export async function planChecks({ sqlTests, ...context }) {
+  writeFileSync('context.json', JSON.stringify(context))
+  return context.checks.map((name) => ({ group: 'template', name, run: name === 'sql of a site' ? sqlTests : ({ exec }) => exec({ command: 'npm', args: [name] }) }))
+}
+`
+  const runTemplate = (options) => runChecks({ files: { 'scripts/site-template/ci-checks.mjs': plan }, ...options })
+
+  test('runs the steps that the template plans beside those of the site', () => {
+    const result = runTemplate({ stages: ['audit', 'template'], packages: [], inputs: { 'template-checks': '["files","tooling"]' } })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(result.names, ['audit', 'files', 'tooling'])
+    assert.deepEqual(result.calls, [...audits(null), 'npm files', 'npm tooling'])
+  })
+
+  test('tells the plan the checkout, the other stages, the folder for sites, the build and how to wait for Chromium', () => {
+    const { context, site, temp } = runTemplate({ stages: ['infra', 'template'], built: 'false', inputs: { 'template-checks': '["files"]' }, read: 'context.json' })
+    assert.deepEqual(context, {
+      root: site, stages: ['infra', 'template'], checks: ['files'], folder: join(temp, 'new-sites'), built: false,
+      chromium: { command: 'sh', args: ['/action/chromium.sh', 'wait'] },
+    })
+  })
+
+  test('lends it the SQL suite with the servers of the job', () => {
+    const { lines } = runTemplate({ stages: ['template'], inputs: { 'template-checks': '["sql of a site"]' } })
+    assert.deepEqual(lines[0], ['npm run test:sql --prefix api', 'unset', 'unset', connection, 'UseDevelopmentStorage=true'])
+  })
+
+  test('fails a repository without a plan of its own', () => {
+    const result = runChecks({ stages: ['template'], inputs: { 'template-checks': '["files"]' } })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /ci-checks\.mjs/u)
   })
 })
 
@@ -400,6 +470,6 @@ describe('the list of stages', () => {
 
   test('names the stages there are and the list it was given', () => {
     const { stderr } = runChecks({ stages: ['docs'] })
-    for (const part of ['site, browser, sql, infra, audit', '["docs"]']) assert.ok(stderr.includes(part), part)
+    for (const part of ['site, browser, sql, infra, audit, template', '["docs"]']) assert.ok(stderr.includes(part), part)
   })
 })

@@ -268,6 +268,13 @@ describe('start and wait', () => {
   })
 })
 
+test('stop removes both servers with their data', () => {
+  const it = job()
+  // The stub answers any call but run and exec with 2, as docker does for a server that is not there.
+  it.sql('stop')
+  assert.deepEqual(it.docker().map(({ args }) => args), [['rm', '--force', '--volumes', 'accounts-sql', 'media-blob']])
+})
+
 describe('the look at SQL Server', () => {
   // Against a docker that prints the log. `up` is false for a stopped server and null for none.
   const lookBin = stubFolder({

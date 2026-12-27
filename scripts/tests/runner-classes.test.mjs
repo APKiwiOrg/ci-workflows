@@ -1,4 +1,5 @@
-// Checks that every job on a caller's runner class starts with the runner check or waits for it, and runs that check.
+// Checks that every job on a caller's runner class starts with the runner check or waits for it, that the site CI starts with it
+// too, and runs that check.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -6,16 +7,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { jobBlock, jobSteps, stepBlock, stepScript } from './workflow-steps.mjs'
+import { actionSteps, jobBlock, jobSteps, stepBlock, stepScript } from './workflow-steps.mjs'
 
 const folder = fileURLToPath(new URL('../../.github/workflows/', import.meta.url))
 const checkStep = /^ {6}- name: Check runners$/mu
 // Every job that checks the runners, with the classes it has to name.
 const checkers = [
-  ['site-ci.yml', 'scope', ['light', 'heavy']],
   ['site-deploy.yml', 'guard', ['build', 'deploy']],
   ['stress-test.yml', 'runners', ['stress']],
 ]
+
+// The calling job reads the class, so the action is told its value and checks it as its first step.
+const siteCiCheck = actionSteps(fileURLToPath(new URL('../../.github/actions/site-ci/action.yml', import.meta.url)))[0]
 
 function jobIds(path) {
   const lines = readFileSync(path, 'utf8').split('\n')
@@ -100,13 +103,19 @@ describe('runner classes', () => {
     assert.match(jobBlock(join(folder, 'site-deploy.yml'), 'guard'), /^ {4}runs-on: ubuntu-slim$/mu)
   })
 
+  test('the site CI starts with the check of the class that its caller names', () => {
+    assert.equal(siteCiCheck.name, 'Check runners')
+    assert.equal(siteCiCheck.if, undefined)
+    assert.deepEqual(siteCiCheck.env, { GH_TOKEN: '${{ github.token }}', CLASSES: 'heavy', CI_RUNNER_HEAVY: '${{ inputs.runner }}' })
+  })
+
   test('each runner check runs the same script', () => {
-    const [first, ...others] = checkers.map(([name, id]) => stepScript(join(folder, name), id, 'Check runners'))
+    const [first, ...others] = [siteCiCheck.run, ...checkers.map(([name, id]) => stepScript(join(folder, name), id, 'Check runners'))]
     assert.equal(others.length, 2)
     for (const other of others) assert.equal(other, first)
   })
 
-  test('the check runs before anything else a Scope or runners job does, and before the deploy picks a commit', () => {
+  test('the check runs before anything else a runners job does, and before the deploy picks a commit', () => {
     for (const [name, id] of checkers.filter(([, id]) => id !== 'guard')) {
       assert.match(jobSteps(join(folder, name), id)[0], /^name: Check runners\n/u, name)
     }
@@ -116,12 +125,11 @@ describe('runner classes', () => {
 })
 
 describe('the runner check', () => {
-  const [name, id] = checkers[0]
   const bin = mkdtempSync(join(tmpdir(), 'ciwf-runners-'))
   writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho "$VISIBILITY"\n', { mode: 0o755 })
   after(() => rmSync(bin, { recursive: true, force: true }))
   const check = (value, visibility, variable = 'CI_RUNNER_BUILD') =>
-    spawnSync('bash', ['-e', '-c', stepScript(join(folder, name), id, 'Check runners')], {
+    spawnSync('bash', ['-e', '-c', siteCiCheck.run], {
       encoding: 'utf8',
       env: { PATH: `${bin}:${process.env.PATH}`, VISIBILITY: visibility, GITHUB_REPOSITORY: 'owner/site', CLASSES: 'light build database heavy deploy', [variable]: value },
     })

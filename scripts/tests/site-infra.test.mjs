@@ -56,8 +56,7 @@ if (String(parameters.parameters.fixture.value) === process.env.POLICY_FAIL) pro
 `
 
 function runInfra(paths = ['infra/params/site.bicepparam'], options = {}) {
-  const template = options.template ?? 'infra/main.bicep'
-  const fixture = fixtureSite({ [template]: '', 'scripts/check-infra.mjs': checker })
+  const fixture = fixtureSite({ ...(options.noTemplate ? {} : { 'infra/main.bicep': '' }), 'scripts/check-infra.mjs': checker })
   const { base, site: folder } = fixture
   const log = join(base, 'calls.jsonl')
   const temp = join(base, 'tmp')
@@ -70,7 +69,7 @@ function runInfra(paths = ['infra/params/site.bicepparam'], options = {}) {
     writeFileSync(target, JSON.stringify({ parameters: { fixture: { value: index } } }))
     if (path === options.symlink) symlinkSync(target, join(folder, path))
   }
-  const result = runAction(fixture, { stages: '["infra"]', 'bicep-file': template, 'infra-params': JSON.stringify(paths) }, {
+  const result = runAction(fixture, { stages: '["infra"]', 'infra-params': JSON.stringify(paths) }, {
     bin,
     env: {
       TMPDIR: temp, INFRA_LOG: log, TEMPLATE_FAIL: options.templateFail ? '1' : '',
@@ -177,18 +176,15 @@ for (const path of ['../outside.bicepparam', '../checkout-sibling/outside.bicepp
   })
 }
 
-for (const path of ['-leading.bicep', 'infra/with spaces.bicep']) {
-  test(`the template compiler receives an absolute single argument for ${path}`, () => {
-    const result = runInfra(undefined, { template: path })
-    assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(result.calls[0].args, ['bicep', 'build', '--file', join(result.folder, path), '--outfile', join(result.compiled, 'main.json')])
-  })
-}
+test('the template compiles from its absolute path', () => {
+  const result = runInfra()
+  assert.deepEqual(result.calls[0].args, ['bicep', 'build', '--file', join(result.folder, 'infra/main.bicep'), '--outfile', join(result.compiled, 'main.json')])
+})
 
-test('the template compiler refuses a path outside the checkout before invoking the CLI', () => {
-  const result = runInfra(undefined, { template: '../outside.bicep' })
+test('a site without the template fails before invoking the CLI', () => {
+  const result = runInfra(undefined, { noTemplate: true })
   assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stdout, /outside.*checkout/iu)
+  assert.match(result.stdout, /Missing infrastructure template: infra\/main\.bicep/u)
   assert.deepEqual(result.calls, [])
   assert.equal(result.compiledFolders, 0)
 })

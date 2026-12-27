@@ -1589,6 +1589,10 @@ class OwnStepRowsTests(unittest.TestCase):
         env = one_job(context(secrets="success", test_unit="failure"), "failure")
         self.check_id_rows(run_one_job(env))
 
+    def test_one_row_per_step_id_for_the_steps_of_a_composite_action(self):
+        env = one_job(context(secrets="success", test_unit="failure"))
+        self.check_id_rows(run_one_job(env, [step("Set up job"), step("Run owner/repo/.github/actions/site-ci@main", None)]))
+
     def test_one_row_per_step_id_when_the_own_job_is_not_identified(self):
         env = one_job(context(secrets="success", test_unit="failure"), "failure", CI_FINISH_CHECK_RUN_ID="")
         outcome = finish.finish(env, FakeFetch([], ARTIFACTS), good_tree, NOW)

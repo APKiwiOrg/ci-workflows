@@ -929,7 +929,8 @@ class RepositoryRulesTests(unittest.TestCase):
         actions = os.path.join(ROOT, ".github", "actions")
         files = sorted("%s/%s" % (name, file) for name in os.listdir(actions) if name.startswith("site-")
                        for file in os.listdir(os.path.join(actions, name)))
-        self.assertEqual(files, ["site-checks/action.yml", "site-checks/checks.mjs", "site-config/action.yml",
+        self.assertEqual(files, ["site-checks/action.yml", "site-checks/checks.mjs", "site-ci/action.yml",
+                                 "site-ci/select.mjs", "site-config/action.yml",
                                  "site-config/validate.mjs", "site-sql/action.yml", "site-sql/sql.sh"])
         for file in files:
             with self.subTest(file=file):

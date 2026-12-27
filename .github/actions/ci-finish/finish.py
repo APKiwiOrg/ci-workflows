@@ -355,17 +355,17 @@ def id_rows(entries, key):
 
 def own_rows(own, steps, job_status, segments, scope_reason):
     # type: (Optional[dict], str, str, Optional[Sequence[str]], str) -> List[Row]
-    """The rows of the finishing job's own stage-named steps, or one per step id when the API lists no steps."""
-    if not own or not own.get("steps"):
+    """The rows of the finishing job's own stage-named steps, or one per step id when the API lists none, as it does
+    for the steps of a composite action."""
+    named = [step for step in _stage_steps(own or {}) if step["name"] != DEFAULT_JOB_NAME]
+    if not named:
         return id_rows(steps, "outcome")
     entries = parse_object(steps)
     succeeded = (job_status == "success" and entries is not None
                  and len(_reports(entries, "outcome", "success")) == len(entries))
     table = []
-    for step in _stage_steps(own):
+    for step in named:
         name = step["name"]
-        if name == DEFAULT_JOB_NAME:
-            continue
         if step.get("conclusion") is not None:
             table.append(_row(name, step, segments, scope_reason))
             continue

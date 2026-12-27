@@ -7,8 +7,12 @@ description: Run the chosen checks of a site side by side, within the cores of t
 
 inputs:
   stages:
-    description: JSON array of the stages to run here, out of site, browser, sql, infra and audit
+    description: JSON array of the stages to run here, out of site, browser, sql, infra, audit and template
     required: true
+  template-checks:
+    description: JSON array of the site template's own checks, for the template stage
+    required: false
+    default: '[]'
   built:
     description: Whether the build and the system packages of Chromium are there, without which the browser stage is left out
     required: false
@@ -25,10 +29,6 @@ inputs:
     description: Fixture analytics token for the unit and browser tests, empty for a site without analytics
     required: false
     default: ''
-  bicep-file:
-    description: Bicep template that the infra stage compiles
-    required: false
-    default: infra/main.bicep
   infra-params:
     description: Validated JSON array of infrastructure params paths, for the infra stage
     required: false
@@ -52,11 +52,11 @@ runs:
     - shell: bash
       env:
         STAGES: ${{ inputs.stages }}
+        TEMPLATE_CHECKS: ${{ inputs.template-checks }}
         BUILT: ${{ inputs.built }}
         HAS_THEME: ${{ inputs.has-theme }}
         HAS_CATALOG: ${{ inputs.has-catalog }}
         ANALYTICS_TEST_TOKEN: ${{ inputs.analytics-token }}
-        BICEP_FILE: ${{ inputs.bicep-file }}
         INFRA_PARAMS: ${{ inputs.infra-params }}
         CHROMIUM: ${{ inputs.chromium }}
         SQL: ${{ inputs.sql }}
