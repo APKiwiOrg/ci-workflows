@@ -14,7 +14,7 @@ inputs:
     required: false
     default: '[]'
   built:
-    description: Whether the build and the system packages of Chromium are there, without which the browser stage is left out
+    description: Whether the build is there, without which the browser stage is left out
     required: false
     default: 'false'
   has-theme:
@@ -34,7 +34,7 @@ inputs:
     required: false
     default: '[]'
   chromium:
-    description: The `script` output of ci-chromium, which a catalog's unit tests wait for
+    description: The `script` output of ci-chromium, for whose packages the browser tests and a catalog's unit tests wait
     required: false
     default: ''
   sql:

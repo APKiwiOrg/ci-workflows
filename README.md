@@ -296,7 +296,7 @@ their scripts.
 
 The job builds the site once and checks the asset budget before the checks start, because a build replaces the generated route
 types that lint and the type check read. A failed build leaves out the browser tests alone. They wait for the system packages
-of Chromium, since those bring the fonts the tests measure with, and get their number of workers in `E2E_WORKERS`, which the
+of Chromium beside the other checks, since those bring the fonts the tests measure with, and get their number of workers in `E2E_WORKERS`, which the
 site's Playwright config reads. A catalog site's card tests draw in Chromium too. When
 the checks fail, the job keeps `test-results/` for seven days as `browser-tests-<attempt>`. The pages of the browser suite
 must hold no real data.

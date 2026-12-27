@@ -90,7 +90,7 @@ describe('the steps are wired', () => {
     assert.deepEqual(step('checks').with, {
       stages: '${{ steps.selection.outputs.stages }}',
       'template-checks': '${{ steps.selection.outputs.template-checks }}',
-      built: "${{ steps.fonts.outcome == 'success' }}",
+      built: "${{ steps.build.outcome == 'success' }}",
       'has-theme': '${{ steps.config.outputs.has-theme }}',
       'has-catalog': '${{ steps.config.outputs.has-catalog }}',
       'analytics-token': "${{ steps.config.outputs.analytics == 'cloudflare' && '00000000000000000000000000000000' || '' }}",
@@ -123,12 +123,10 @@ describe('the steps are wired', () => {
   test('the runner is checked first, and nothing is installed before the checks of seconds', () => {
     assert.deepEqual(steps.map(({ id }) => id), [
       'runners', 'checkout', 'scope', 'tested', 'node', 'config', 'selection', 'sql', ...treeChecks,
-      'npm-cache', 'npm-policy', 'install', 'chromium', 'build', 'fonts', 'checks', 'browser-output', 'verdict',
+      'npm-cache', 'npm-policy', 'install', 'chromium', 'build', 'checks', 'browser-output', 'verdict',
     ])
     assert.equal(source.match(/\bnpm run build\b/gu).length, 1)
     assert.doesNotMatch(source, /test:e2e|test:sql|\bdocker\b|AccountKey|Eby8vdM02/u)
-    assert.equal(step('fonts').run, 'sh "$CHROMIUM" wait')
-    assert.deepEqual(step('fonts').env, { CHROMIUM: '${{ steps.chromium.outputs.script }}' })
   })
 
   for (const [id, script] of [
@@ -182,7 +180,7 @@ function follow({ event = 'pull_request', scope = scopes.full, tested = {}, acco
 
 const early = ['runners', 'checkout', 'scope', 'node', 'config', 'selection']
 const packages = ['npm-cache', 'npm-policy', 'install']
-const browser = ['chromium', 'build', 'fonts']
+const browser = ['chromium', 'build']
 const template = (checks, needs = []) => () => ({ checks, needs })
 
 describe('each selection runs what it needs', () => {
@@ -234,9 +232,7 @@ describe('a failure hides nothing and passes nothing', () => {
   })
 
   test('a failed build leaves the other checks to run, and tells them that there is none', () => {
-    const { ran } = follow({ failing: ['build'] })
-    assert.ok(ran.includes('checks'))
-    assert.ok(!ran.includes('fonts'))
+    assert.ok(follow({ failing: ['build'] }).ran.includes('checks'))
   })
 
   for (const id of ['npm-policy', 'install', 'selection']) {
@@ -249,7 +245,7 @@ describe('a failure hides nothing and passes nothing', () => {
   })
 
   // Each of these steps leaves a run in which every condition but the cancellation still holds.
-  for (const id of ['selection', 'dashes', 'fonts', 'checks']) {
+  for (const id of ['selection', 'dashes', 'build', 'checks']) {
     test(`a run that is cancelled after ${id} starts nothing more but the verdict`, () => {
       const { ran } = follow({ cancelledAfter: id, failing: id === 'checks' ? ['checks'] : [] })
       assert.deepEqual(ran.slice(ran.indexOf(id) + 1), ['verdict'])

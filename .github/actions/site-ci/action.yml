@@ -210,15 +210,6 @@ runs:
         process.exit(result.status ?? 1)
         NODE
 
-    # The tests measure text, and the packages bring fonts.
-    - name: Wait for the system packages
-      id: fonts
-      if: steps.selection.outputs.build == 'true'
-      shell: bash
-      env:
-        CHROMIUM: ${{ steps.chromium.outputs.script }}
-      run: sh "$CHROMIUM" wait
-
     - name: Site checks
       id: checks
       if: >-
@@ -228,7 +219,7 @@ runs:
       with:
         stages: ${{ steps.selection.outputs.stages }}
         template-checks: ${{ steps.selection.outputs.template-checks }}
-        built: ${{ steps.fonts.outcome == 'success' }}
+        built: ${{ steps.build.outcome == 'success' }}
         has-theme: ${{ steps.config.outputs.has-theme }}
         has-catalog: ${{ steps.config.outputs.has-catalog }}
         analytics-token: ${{ steps.config.outputs.analytics == 'cloudflare' && '00000000000000000000000000000000' || '' }}
@@ -259,7 +250,7 @@ runs:
       with:
         needs: '{}'
         steps: ${{ toJSON(steps) }}
-        allow-skipped: npm-cache npm-policy install chromium build fonts checks
+        allow-skipped: npm-cache npm-policy install chromium build checks
         allow-skipped-always: tested sql browser-output
         full: ${{ steps.selection.outputs.full }}
         segments: ${{ steps.selection.outputs.stages }}

@@ -72,9 +72,8 @@ function siteSteps({ root, env, scripts, share }) {
   const drawsCards = env.HAS_CATALOG === 'true'
   return [
     ...lintAndTypes({ scripts, share }),
-    // The card tests of a catalog draw in Chromium. The wait fills no core, and the unit tests start late where it takes one.
-    ...(drawsCards ? [{ name: 'browser packages', seconds: 20, cores: 0, leastCores: 0, run: ({ exec }) => exec({ command: 'sh', args: [env.CHROMIUM, 'wait'] }) }] : []),
     {
+      // The card tests of a catalog draw in Chromium.
       name: 'unit', needs: drawsCards ? ['browser packages'] : [], seconds: 35, ...share.suite,
       run: ({ exec, cores }) => exec({ ...npm('test', ...workers(cores)), env: { VITE_CLOUDFLARE_ANALYTICS_TOKEN: env.ANALYTICS_TEST_TOKEN } }),
     },
@@ -106,12 +105,17 @@ function siteSteps({ root, env, scripts, share }) {
 function browserSteps({ env, share }) {
   return [{
     // Less than any other step's estimate, so it comes last. It fills the machine, and would hold back the checks that fail sooner.
-    name: 'browser', seconds: 0, timeout: 1200, ...share.browser,
+    name: 'browser', needs: ['browser packages'], seconds: 0, timeout: 1200, ...share.browser,
     run: ({ exec, cores }) => exec({
       ...npm('run', 'test:e2e'), env: { VITE_CLOUDFLARE_ANALYTICS_TOKEN: env.ANALYTICS_TEST_TOKEN, E2E_WORKERS: String(cores) },
     }),
   }]
 }
+
+// The packages bring the fonts that text is measured in. The wait fills no core, and the unit tests start late where it takes one.
+const packageSteps = ({ env }) => [
+  { name: 'browser packages', seconds: 20, timeout: 330, cores: 0, leastCores: 0, run: ({ exec }) => exec({ command: 'sh', args: [env.CHROMIUM, 'wait'] }) },
+]
 
 /** Runs the SQL suite of a site against the servers of site-sql, and gives their memory back. */
 const sqlTests = (env) => async ({ exec }) => {
@@ -209,7 +213,8 @@ export function planSteps(stages, { root, env, cores, template }) {
     throw new Error(`stages must name some of ${Object.keys(STAGES).join(', ')}: ${JSON.stringify(stages)}`)
   }
   const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  return stages.flatMap((stage) => STAGES[stage]({ root, env, scripts, template, share: shares(cores) }))
+  const measures = stages.includes('browser') || (stages.includes('site') && env.HAS_CATALOG === 'true')
+  return [...(measures ? packageSteps({ env }) : []), ...stages.flatMap((stage) => STAGES[stage]({ root, env, scripts, template, share: shares(cores) }))]
 }
 
 async function main(env) {
