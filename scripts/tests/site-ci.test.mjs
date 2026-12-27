@@ -161,10 +161,11 @@ const scopes = {
 const passed = { reuse: 'true', reason: 'Run 41 passed', runUrl: 'https://github.com/o/r/actions/runs/41' }
 
 /** The outcome of every step of a run, as GitHub starts them: without a status function a condition also needs every step before it. */
-function follow({ event = 'pull_request', scope = scopes.full, tested = {}, accounts = true, ownChecks, failing = [], cancelled = false } = {}) {
+function follow({ event = 'pull_request', scope = scopes.full, tested = {}, accounts = true, ownChecks, failing = [], cancelledAfter } = {}) {
   const selected = Object.fromEntries(Object.entries(selectRun({ event, scope, tested, accounts, ownChecks }))
     .map(([name, value]) => [name, typeof value === 'string' ? value : JSON.stringify(value)]))
   const seen = {}
+  let cancelled = false
   for (const { id, if: condition = 'success()' } of steps) {
     const good = Object.values(seen).every(({ outcome }) => outcome !== 'failure')
     const holds = evaluate(condition, {
@@ -174,6 +175,7 @@ function follow({ event = 'pull_request', scope = scopes.full, tested = {}, acco
     const runs = Boolean(holds) && (/\b(?:success|always|cancelled)\(/u.test(condition) || (good && !cancelled))
     const outcome = runs ? (failing.includes(id) ? 'failure' : 'success') : 'skipped'
     seen[id] = { outcome, outputs: id === 'selection' && outcome === 'success' ? selected : {} }
+    if (id === cancelledAfter) cancelled = true
   }
   return { selected, ran: steps.map(({ id }) => id).filter((id) => seen[id].outcome !== 'skipped') }
 }
@@ -246,9 +248,13 @@ describe('a failure hides nothing and passes nothing', () => {
     assert.ok(!follow({ failing: ['build'] }).ran.includes('browser-output'))
   })
 
-  test('a cancelled run stops after the checkout, but for the verdict', () => {
-    assert.deepEqual(follow({ cancelled: true }).ran, ['verdict'])
-  })
+  // Each of these steps leaves a run in which every condition but the cancellation still holds.
+  for (const id of ['selection', 'dashes', 'fonts', 'checks']) {
+    test(`a run that is cancelled after ${id} starts nothing more but the verdict`, () => {
+      const { ran } = follow({ cancelledAfter: id, failing: id === 'checks' ? ['checks'] : [] })
+      assert.deepEqual(ran.slice(ran.indexOf(id) + 1), ['verdict'])
+    })
+  }
 })
 
 describe('the packages', () => {

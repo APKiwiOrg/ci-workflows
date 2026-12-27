@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const SEGMENTS = ['site', 'sql', 'infra']
-// The template of the sites checks the sites it generates in the same run. No synced site has this file.
+// The template of the sites checks the sites it generates in the same run. No synced site has these files.
 export const TEMPLATE_CHECKS = 'scripts/site-template/ci-checks.mjs'
+export const TEMPLATE_MARK = 'template/template-only.txt'
 
 function readScope({ full, segments, reason }) {
   if (!['true', 'false'].includes(full) || !reason) throw new Error('Missing or invalid scope decision')
@@ -43,9 +44,20 @@ export function selectRun({ event, scope, tested, accounts, ownChecks = () => ({
   }
 }
 
+/** The template's choice of its own checks, or undefined in a site. A template that lost it must not pass without them. */
+async function templateChoice(root) {
+  const file = join(root, TEMPLATE_CHECKS)
+  if (!existsSync(file)) {
+    if (existsSync(join(root, TEMPLATE_MARK))) throw new Error(`${TEMPLATE_CHECKS} is missing, and ${TEMPLATE_MARK} says that this is the template`)
+    return undefined
+  }
+  const { selectChecks } = await import(pathToFileURL(file))
+  if (typeof selectChecks !== 'function') throw new Error(`${TEMPLATE_CHECKS} has no selectChecks`)
+  return selectChecks
+}
+
 async function main(env) {
-  const file = join(realpathSync(process.cwd()), TEMPLATE_CHECKS)
-  const { selectChecks } = existsSync(file) ? await import(pathToFileURL(file)) : {}
+  const selectChecks = await templateChoice(realpathSync(process.cwd()))
   const run = selectRun({
     event: env.GITHUB_EVENT_NAME,
     scope: { full: env.SCOPE_FULL, segments: env.SCOPE_SEGMENTS, reason: env.SCOPE_REASON, changed: env.SCOPE_CHANGED ?? '' },

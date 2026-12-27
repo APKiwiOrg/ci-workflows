@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { selectRun, TEMPLATE_CHECKS } from '../../.github/actions/site-ci/select.mjs'
+import { selectRun, TEMPLATE_CHECKS, TEMPLATE_MARK } from '../../.github/actions/site-ci/select.mjs'
 import { actionSteps } from './workflow-steps.mjs'
 
 const actionFolder = fileURLToPath(new URL('../../.github/actions/site-ci', import.meta.url))
@@ -166,11 +166,17 @@ describe('the script of the action', () => {
     assert.match(summary, /And the template\.[^]*Checks of the template: all\n/u)
   })
 
-  test('fails when the template refuses its checkout', () => {
-    const own = "export const selectChecks = () => { throw new Error('a lock is here') }\n"
-    const { status, stderr, outputs } = runScript({ files: { [`site/${TEMPLATE_CHECKS}`]: own } })
-    assert.notEqual(status, 0)
-    assert.match(stderr, /a lock is here/u)
-    assert.deepEqual(outputs, {})
-  })
+  // Without its own checks a template would pass in full with none of its sites tested.
+  for (const [label, files, message] of [
+    ['refuses its checkout', { [TEMPLATE_CHECKS]: "export const selectChecks = () => { throw new Error('a lock is here') }\n" }, /a lock is here/u],
+    ['has lost the file with its checks', { [TEMPLATE_MARK]: '' }, /ci-checks\.mjs is missing/u],
+    ['no longer exports its choice', { [TEMPLATE_CHECKS]: 'export const chooseChecks = () => {}\n' }, /has no selectChecks/u],
+  ]) {
+    test(`fails when the template ${label}`, () => {
+      const { status, stderr, outputs } = runScript({ files: Object.fromEntries(Object.entries(files).map(([path, text]) => [`site/${path}`, text])) })
+      assert.notEqual(status, 0)
+      assert.match(stderr, message)
+      assert.deepEqual(outputs, {})
+    })
+  }
 })

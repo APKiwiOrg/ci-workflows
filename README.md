@@ -275,7 +275,8 @@ missing never reads as nothing to test.
 
 The site template generates sites and has checks of its own for them. When the checkout has
 `scripts/site-template/ci-checks.mjs`, which no synced site has, the selection asks its `selectChecks` for the names of the
-checks to run and what they need, and the [template stage](#site-checks) runs them in the same job.
+checks to run and what they need, and the [template stage](#site-checks) runs them in the same job. A checkout with
+`template/template-only.txt` and without a usable `selectChecks` fails, so the template never passes without its own checks.
 
 The [site-checks](#site-checks) action holds the list of checks. It hands them to `runSteps` of the site's own
 `scripts/side-by-side.mjs`, which runs beside each other what the machine has cores and memory for. A machine with fewer than
