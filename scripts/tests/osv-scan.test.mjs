@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { jobBlock, stepBlock, stepScript } from './workflow-steps.mjs'
+import { evaluate, jobBlock, jobSteps, stepBlock, stepScript } from './workflow-steps.mjs'
 
 const workflowPath = fileURLToPath(new URL('../../.github/workflows/osv-scan.yml', import.meta.url))
 const readmePath = fileURLToPath(new URL('../../README.md', import.meta.url))
@@ -202,9 +202,21 @@ describe('the install step checks the release binary', () => {
 })
 
 describe('the workflow is a read-only report', () => {
-  test('it runs from a caller or by hand, with no inputs or secrets', () => {
-    assert.match(workflow(), /^on:\n {2}workflow_call:\n {2}workflow_dispatch:\n\n/mu)
-    assert.doesNotMatch(workflow(), /^ *(?:inputs|secrets):/mu)
+  test('it runs from a caller or by hand, with no secrets and no input a caller must give', () => {
+    assert.match(workflow(), /^on:\n {2}workflow_call:\n(?: {4}.*\n)+ {2}workflow_dispatch:\n\n/mu)
+    assert.doesNotMatch(workflow(), /^ *secrets:/mu)
+    assert.doesNotMatch(workflow(), /^ {8}required: true$/mu)
+  })
+
+  test('only a deployed site has its security.txt checked, whatever the scan found', () => {
+    const steps = jobSteps(workflowPath, 'scan')
+    const check = stepBlock(workflowPath, 'scan', 'Check the live security.txt')
+    const condition = check.match(/^ {8}if: \$\{\{ (.+) \}\}$/mu)?.[1]
+    const runs = (inputs, stopped = false) => Boolean(evaluate(condition, { inputs, cancelled: () => stopped }))
+    assert.deepEqual([runs({ deployed: true }), runs({ deployed: false }), runs({}), runs({ deployed: true }, true)], [true, false, false, false])
+    assert.ok(steps.at(-2).startsWith(`if: \${{ ${condition} }}\n`) && steps.at(-2).includes('actions/setup-node@'), 'Node is set up for the check alone')
+    assert.match(check, /^ {10}SITE_ORIGIN: \$\{\{ inputs\.site-origin \}\}$/mu)
+    assert.match(check, /^ {8}run: node scripts\/check-security-txt\.mjs$/mu)
   })
 
   test('the token reads contents only and the job runs on the pinned hosted image', () => {
@@ -241,5 +253,6 @@ describe('the workflow is a read-only report', () => {
     assert.match(caller, /^ {2}workflow_dispatch:$/mu)
     assert.match(caller, /^permissions:\n {2}contents: read$/mu)
     assert.match(caller, /^ {4}uses: APKiwiOrg\/ci-workflows\/\.github\/workflows\/osv-scan\.yml@<full commit sha>$/mu)
+    assert.match(caller, /^ {4}with:\n {6}deployed: \$\{\{ vars\.AZURE_ENABLED == 'true' \}\}\n {6}site-origin: \$\{\{ vars\.SITE_ORIGIN \}\}$/mu)
   })
 })

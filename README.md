@@ -547,8 +547,8 @@ name is accepted. The honeypot probe stays fixed.
 ## osv-scan
 
 Reports known vulnerabilities in a repository's dependencies with osv-scanner, weekly and on demand. It is
-report only and never a required check. Dependabot alerts stay the record. It has no inputs or secrets, and
-its token reads contents only.
+report only and never a required check. Dependabot alerts stay the record. It has no secrets, and its token reads
+contents only.
 
 The job installs the pinned osv-scanner release binary after checking it against the pinned SHA-256, then
 runs `osv-scanner scan source -r --allow-no-lockfiles` over the checkout twice, once for each format. The
@@ -578,7 +578,16 @@ permissions:
 jobs:
   scan:
     uses: APKiwiOrg/ci-workflows/.github/workflows/osv-scan.yml@<full commit sha>
+    with:
+      deployed: ${{ vars.AZURE_ENABLED == 'true' }}
+      site-origin: ${{ vars.SITE_ORIGIN }}
 ```
+
+With `deployed`, which defaults to false, the job then runs the site's `scripts/check-security-txt.mjs`, even after a failed
+scan. It fails while the live `/.well-known/security.txt` is missing, wrong or near its expiry, so GitHub emails the
+repository owner in time to deploy again. `site-origin` names the address to ask. Leave it empty for the site's own domain,
+and pass the direct Azure origin for a site behind Cloudflare, whose Bot Fight Mode refuses hosted runners. It is a step of
+this job because a job of its own would be billed a whole minute more.
 
 Run it by hand from a site, or from this repository to prove a change against its own checkout:
 

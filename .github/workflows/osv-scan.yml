@@ -7,9 +7,24 @@ name: osv-scan
 # a table in the job summary. A scan error fails the job, because osv-scanner then still writes a report
 # that reads as a clean scan, and that report is never published. The JSON report is a short-lived
 # artifact. There is no code scanning upload, since the private site repositories lack it.
+#
+# For a deployed site the job then runs the site's own scripts/check-security-txt.mjs, as site-deploy runs the smoke
+# script. It fails while the live security.txt is near its expiry, so GitHub emails the repository owner in time to
+# deploy again. It is a step here because a job of its own would be billed a whole minute more.
 
 on:
   workflow_call:
+    inputs:
+      deployed:
+        description: Also check the live site's security.txt. Callers pass vars.AZURE_ENABLED == 'true'
+        required: false
+        default: false
+        type: boolean
+      site-origin:
+        description: The https origin to check, empty for the site's own domain. Callers pass vars.SITE_ORIGIN
+        required: false
+        default: ''
+        type: string
   workflow_dispatch:
 
 permissions: {}
@@ -78,3 +93,16 @@ jobs:
           path: ${{ runner.temp }}/osv-scan/osv-scanner.json
           retention-days: 14
           if-no-files-found: error
+
+      # These run after a failed scan too, because a week without them is a week less of notice.
+      - if: ${{ !cancelled() && inputs.deployed }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Check the live security.txt
+        if: ${{ !cancelled() && inputs.deployed }}
+        env:
+          SITE_ORIGIN: ${{ inputs.site-origin }}
+        run: node scripts/check-security-txt.mjs
