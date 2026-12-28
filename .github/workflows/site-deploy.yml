@@ -276,6 +276,19 @@ jobs:
         run: |
           bash -euo pipefail -c "$BUILD_COMMAND"
 
+      # The upload below takes hidden files along for .well-known. Any other one, such as a stray .env, stays out.
+      - name: Refuse hidden files outside .well-known
+        env:
+          APP_LOCATION: ${{ needs.guard.outputs.app-location }}
+        run: |
+          set -eu
+          cd "$APP_LOCATION"
+          hidden=$(find . -mindepth 1 -name '.*' ! -path './.well-known')
+          if [ -n "$hidden" ]; then
+            printf 'Hidden files in the build output would go public:\n%s\n' "$hidden" >&2
+            exit 1
+          fi
+
       # Overwrite lets a re-run of this job replace the artifact its earlier attempt uploaded.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -284,6 +297,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           overwrite: true
+          # The action drops dot folders by default, and /.well-known/security.txt with them.
+          include-hidden-files: true
 
   deploy:
     name: Deploy and smoke test

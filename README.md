@@ -455,8 +455,10 @@ validation.
 The build command runs as one bash command line after `npm ci`. Only `analytics: cloudflare` passes the
 analytics token in `VITE_CLOUDFLARE_ANALYTICS_TOKEN`. With `none`, the build receives no analytics token.
 It runs under `bash -euo pipefail`, so any failing command in it fails the build and nothing uploads.
-The validated `app-location` selects the artifact and deploy folder. Oryx builds `api/` only when that
-directory exists. The CLI contract is documented in the site-ci section above.
+The validated `app-location` selects the artifact and deploy folder. The artifact keeps hidden files, because
+`actions/upload-artifact` drops them by default and a site publishes `/.well-known/security.txt`. The build job first
+refuses any other hidden file or folder in the output, so a stray `.env` or `.DS_Store` never goes public. Oryx builds
+`api/` only when that directory exists. The CLI contract is documented in the site-ci section above.
 
 ## site-live-throttle-check
 

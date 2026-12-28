@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -18,6 +18,7 @@ const repository = 'APKiwiOrg/site'
 const siteOrigin = 'https://site.example'
 const selectStep = 'Select the green main SHA to deploy'
 const snapshotStep = 'Capture catalog snapshot'
+const hiddenStep = 'Refuse hidden files outside .well-known'
 const workflowPath = fileURLToPath(new URL('../../.github/workflows/site-deploy.yml', import.meta.url))
 const readmePath = fileURLToPath(new URL('../../README.md', import.meta.url))
 const workflow = () => readFileSync(workflowPath, 'utf8')
@@ -442,6 +443,35 @@ describe('the build never sees the deploy token', () => {
     assert.equal(envExpression('build', 'BUILD_COMMAND'), 'inputs.build-command')
     assert.ok(build.indexOf('"$BUILD_COMMAND"') < build.indexOf('actions/upload-artifact@'))
     assert.match(build, /upload-artifact@[a-f0-9]{40} # v[\d.]+\n {8}with:\n {10}name: site\n {10}path: \$\{\{ needs\.guard\.outputs\.app-location \}\}\n {10}if-no-files-found: error\n {10}retention-days: 1\n {10}overwrite: true\n/u)
+  })
+
+  test('the artifact keeps hidden files, after a check of the built folder', () => {
+    const build = job('build')
+    const upload = build.indexOf('actions/upload-artifact@')
+    assert.match(build.slice(upload), /^ {10}include-hidden-files: true$/mu)
+    assert.ok(build.indexOf('"$BUILD_COMMAND"') < build.indexOf(`- name: ${hiddenStep}`))
+    assert.ok(build.indexOf(`- name: ${hiddenStep}`) < upload)
+    assert.equal(envExpression('build', 'APP_LOCATION'), 'needs.guard.outputs.app-location')
+  })
+
+  for (const [path, accepted] of [
+    ['.well-known/security.txt', true], ['.env', false], ['images/.DS_Store', false],
+    ['.git/config', false], ['.well-known/.env', false], ['images/.well-known/security.txt', false],
+  ]) {
+    test(`${accepted ? 'accepts' : 'refuses'} ${path} in the built folder`, () => {
+      const built = mkdtempSync(join(tmpdir(), 'ciwf-built-'))
+      folders.push(built)
+      for (const file of ['index.html', path]) {
+        mkdirSync(dirname(join(built, file)), { recursive: true })
+        writeFileSync(join(built, file), '')
+      }
+      const result = runStep('build', hiddenStep, { APP_LOCATION: built })
+      assert.equal(result.status === 0, accepted, result.stderr)
+    })
+  }
+
+  test('a built folder that is missing fails the check of hidden files', () => {
+    assert.notEqual(runStep('build', hiddenStep, { APP_LOCATION: join(tmpdir(), 'ciwf-no-such-folder') }).status, 0)
   })
 
   test('catalog snapshot uses the selected deployment and precedes both build steps', () => {
