@@ -38,7 +38,7 @@ def release_archive(binary=b"#!/bin/sh\nexit 0\n", member_type=tarfile.REGTYPE):
     return gzip.compress(data.getvalue(), mtime=0)
 
 
-class CheckoutScanTests(unittest.TestCase):
+class ScanCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -68,7 +68,7 @@ class CheckoutScanTests(unittest.TestCase):
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.workspace, check=True, capture_output=True, text=True)
 
-    def run_scan(self, body, *, workspace=None, digest=None, download=None):
+    def run_scan(self, body, *, workspace=None, digest=None, download=None, binary_types=""):
         if download is None:
             download = Mock(side_effect=lambda asset, archive: archive.write_bytes(body))
         if digest is None:
@@ -76,7 +76,8 @@ class CheckoutScanTests(unittest.TestCase):
         errors = io.StringIO()
         with patch.object(scan.platform, "system", return_value="Linux"), \
                 patch.object(scan.platform, "machine", return_value="x86_64"), contextlib.redirect_stderr(errors):
-            status = scan.main(workspace or self.workspace, download=download, checksums={"linux_x64": digest})
+            status = scan.main(workspace or self.workspace, binary_types=binary_types, download=download,
+                               checksums={"linux_x64": digest})
         self.assertEqual(list(self.runner.iterdir()), [])
         return status, errors.getvalue()
 
@@ -87,6 +88,8 @@ class CheckoutScanTests(unittest.TestCase):
         self.assertTrue(errors.startswith("::error::"), errors)
         self.assertIn(message, errors)
 
+
+class CheckoutScanTests(ScanCase):
     def test_shallow_clone_is_refused_before_download(self):
         full = self.root / "full"
         shallow = self.root / "shallow"
@@ -129,6 +132,74 @@ class CheckoutScanTests(unittest.TestCase):
         result = self.run_scan(release_archive(b"#!/bin/sh\nexit 1\n"))
         self.assert_scan_refused(result, "code 1")
         self.assertNotIn("Rotate", result[1])
+
+
+# Stands in for gitleaks: runs the git log it would and keeps the patch.
+LOG_SCANNER = b"""#!/bin/sh
+options="--full-history --all --diff-filter=tuxdb"
+while [ $# -gt 0 ]; do
+  if [ "$1" = --log-opts ]; then options=$2; shift; fi
+  shift
+done
+set -f
+exec git log -p -U0 $options >"$SCANNED_PATCH"
+"""
+
+
+class BinaryTypesTests(ScanCase):
+    """A partial checkout scans the same text as a full one, and nothing else is left out in silence."""
+
+    def setUp(self):
+        super().setUp()
+        self.patch_file = self.root / "patch"
+        os.environ["SCANNED_PATCH"] = str(self.patch_file)
+        identity = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test")
+        for number in range(3):
+            (self.workspace / "notes.txt").write_text(f"text {number}\n")
+            (self.workspace / "Package.NUPKG").write_bytes(b"PK\0" + bytes([number]) * 50)
+            (self.workspace / f"part-{number}.nupkg").write_bytes(b"PK\0part" + bytes([number]) * 50)
+            self.git("add", "--all")
+            self.git(*identity, "commit", "--quiet", "-m", f"Change {number}")
+        (self.workspace / "notes.txt").unlink()
+        self.git("add", "--all")
+        self.git(*identity, "commit", "--quiet", "-m", "Remove the notes")
+        self.git("config", "uploadpack.allowFilter", "true")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        self.partial = self.root / "partial"
+        self.git("clone", "--quiet", "--no-checkout", "--filter=blob:none", self.workspace.as_uri(), str(self.partial))
+
+    def text_of_patch(self):
+        return [line for line in self.patch_file.read_text(errors="replace").splitlines() if line[:1] in "+-" and "text" in line]
+
+    def test_partial_checkout_scans_the_same_text_as_a_full_one(self):
+        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER)), (0, ""))
+        full = self.text_of_patch()
+        self.assertEqual(len(full), 5)
+        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial, binary_types="png nupkg"), (0, ""))
+        self.assertEqual(self.text_of_patch(), full)
+        self.assertNotIn("nupkg", self.patch_file.read_text(errors="replace").lower())
+
+    def test_partial_checkout_leaves_the_binary_types_on_the_server(self):
+        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial, binary_types="nupkg"), (0, ""))
+        here = subprocess.run(["git", "cat-file", "--batch-check", "--batch-all-objects"], cwd=self.partial, check=True,
+                              capture_output=True, text=True).stdout
+        self.assertEqual(sum(" blob " in line for line in here.splitlines()), 3)
+
+    def test_partial_checkout_without_the_types_fails_and_scans_nothing(self):
+        # The packages are not named, so their versions are absent and the scan's git log stops.
+        self.assert_scan_refused(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial), "code 128")
+
+    def test_blobs_the_server_does_not_give_are_refused(self):
+        self.git("config", "uploadpack.allowAnySHA1InWant", "false")
+        (self.partial / ".git/config").write_text((self.partial / ".git/config").read_text().replace(
+            self.workspace.as_uri(), (self.root / "gone").as_uri()))
+        self.assert_scan_refused(
+            self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial, binary_types="nupkg"), "git fetch failed")
+
+    def test_malformed_types_are_refused(self):
+        for types in ("*.nupkg", ".nupkg", "NUPKG", "nupkg --all", "a/b"):
+            with self.subTest(types=types):
+                self.assert_scan_refused(self.run_scan(release_archive(), binary_types=types), "binary-types")
 
 
 class PlatformTests(unittest.TestCase):

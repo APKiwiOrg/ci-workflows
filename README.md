@@ -1037,6 +1037,27 @@ finding in `.gitleaksignore`. A generated file whose values a rule misreads, suc
 hashes, gets an allowlist in `.gitleaks.toml` for that value shape in that one file. Never ignore a whole
 path.
 
+A history full of binary files, such as vendored packages, costs far more to download and to read than its text.
+`binary-types` names their extensions, and the scan leaves those files out. Gitleaks cannot read a binary file, so
+the scanned text stays the same as long as every file of a named type is binary. Check that in the repository's own CI.
+The checkout can then leave all file contents out with `filter: blob:none`, and the action fetches what it scans in one
+request. That request needs the checkout's credentials, so a private repository keeps `persist-credentials` on. A
+sparse checkout has to hold `.gitleaks.toml` and `.gitleaksignore`. A file version that is missing fails the scan.
+
+```yaml
+    - uses: actions/checkout@<full commit sha>
+      with:
+        fetch-depth: 0
+        filter: blob:none
+        sparse-checkout: |
+          .gitleaks.toml
+          .gitleaksignore
+        sparse-checkout-cone-mode: false
+    - uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@<full commit sha>
+      with:
+        binary-types: nupkg snupkg png
+```
+
 ```yaml
 test-secrets:
   name: 'Test: secrets'

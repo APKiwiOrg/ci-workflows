@@ -3,6 +3,7 @@ import http.client
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import socket
 import ssl
@@ -24,8 +25,46 @@ CHECKSUMS = {
 }
 
 
+# What gitleaks itself passes to git log when it gets no options.
+LOG_OPTIONS = ["--full-history", "--all", "--diff-filter=tuxdb"]
+
+
 class ScanError(Exception):
     pass
+
+
+def scanned_paths(binary_types):
+    types = binary_types.split()
+    for extension in types:
+        if not re.fullmatch(r"[a-z0-9]+", extension):
+            raise ScanError(f"binary-types takes lowercase file extensions without a dot, not {extension!r}.")
+    # Gitleaks splits its log options at spaces, so no path holds one.
+    return [".", *(f":(exclude,icase)*.{extension}" for extension in types)] if types else []
+
+
+def git_lines(workspace, *args, data=None, env=None):
+    result = subprocess.run(["git", *args], cwd=workspace, input=data, capture_output=True, text=True, env=env)
+    if result.returncode:
+        raise ScanError(f"git {args[0]} failed: {' '.join(result.stderr.split())[-300:]}")
+    return result.stdout.splitlines()
+
+
+def absent_blobs(workspace, blobs, env):
+    listed = git_lines(workspace, "cat-file", "--batch-check", data="".join(f"{blob}\n" for blob in blobs), env=env)
+    return [line.split()[0] for line in listed if line.endswith(" missing")]
+
+
+def fetch_scanned_blobs(workspace, paths, env):
+    """Fetch in one request what a checkout with filter: blob:none left out and the scan reads."""
+    raw = git_lines(workspace, "log", *LOG_OPTIONS, "--raw", "--no-abbrev", "--no-renames", "--format=", "--", *paths)
+    blobs = sorted({blob for line in raw for blob in line.split()[2:4] if blob.strip("0")})
+    absent = absent_blobs(workspace, blobs, env)
+    if absent:
+        git_lines(workspace, "fetch", "origin", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin",
+                  data="".join(f"{blob}\n" for blob in absent))
+        absent = absent_blobs(workspace, absent, env)
+    if absent:
+        raise ScanError(f"{len(absent)} file versions are missing from the checkout, so the scan would not cover them.")
 
 
 def require_full_checkout(workspace):
@@ -101,10 +140,11 @@ def extract_binary(archive, binary):
     binary.chmod(0o755)
 
 
-def main(workspace=None, *, download=download_archive, checksums=CHECKSUMS):
+def main(workspace=None, *, binary_types="", download=download_archive, checksums=CHECKSUMS):
     workspace = Path.cwd() if workspace is None else workspace.resolve()
     try:
         require_full_checkout(workspace)
+        paths = scanned_paths(binary_types)
         asset = platform_asset(platform.system(), platform.machine())
         temp_root = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve()
         if temp_root == workspace or workspace in temp_root.parents:
@@ -116,8 +156,14 @@ def main(workspace=None, *, download=download_archive, checksums=CHECKSUMS):
             download(asset, archive)
             verify_checksum(archive, asset, checksums[asset])
             extract_binary(archive, binary)
+            # A file version that is missing after all fails the scan, where git would fetch each one by itself.
+            env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+            options = []
+            if paths:
+                fetch_scanned_blobs(workspace, paths, env)
+                options = ["--log-opts", " ".join([*LOG_OPTIONS, "--", *paths])]
             result = subprocess.run([str(binary), "git", "--redact", "--no-banner", "--verbose",
-                                     "--exit-code", str(LEAKS_FOUND), "."], cwd=workspace)
+                                     "--exit-code", str(LEAKS_FOUND), *options, "."], cwd=workspace, env=env)
             if result.returncode == LEAKS_FOUND:
                 raise ScanError("Gitleaks found secrets. Rotate any real secret. For a proven false positive, add "
                                 "gitleaks:allow inline or put its exact historical fingerprint in .gitleaksignore. "
@@ -138,4 +184,4 @@ def refuse(message):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(binary_types=os.environ.get("BINARY_TYPES", "")))
