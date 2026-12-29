@@ -1,4 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import os
@@ -60,28 +59,31 @@ def git_lines(workspace, *args, data=None, env=None):
 def file_versions(workspace, *revisions, paths):
     """The path of every file version in the history, by its blob, deleted ones included."""
     versions = {}
-    for line in git_lines(workspace, "log", *revisions, "--raw", "--no-abbrev", "--no-renames", "--format=", "--", *paths):
+    # With -c a merge lists the files that differ from all its parents, which no other commit holds.
+    for line in git_lines(workspace, "log", "-c", *revisions, "--raw", "--no-abbrev", "--no-renames", "--format=", "--", *paths):
         change, _, path = line.partition("\t")
-        old_mode, new_mode, old, new = change.lstrip(":").split()[:4]
-        for mode, blob in ((old_mode, old), (new_mode, new)):
+        fields = change.lstrip(":").split()
+        # One colon for each parent, then a mode and a blob for each parent and for the commit itself.
+        sides = len(change) - len(change.lstrip(":")) + 1
+        for mode, blob in zip(fields[:sides], fields[sides:2 * sides]):
             # A submodule's commit belongs to another repository.
             if blob.strip("0") and mode != "160000":
                 versions[blob] = path
     return versions
 
 
-def absent_blobs(workspace, blobs, env):
-    listed = git_lines(workspace, "cat-file", "--batch-check", data="".join(f"{blob}\n" for blob in blobs), env=env)
+def absent_objects(workspace, names, env):
+    listed = git_lines(workspace, "cat-file", "--batch-check", data="".join(f"{name}\n" for name in names), env=env)
     return [line.split()[0] for line in listed if line.endswith(" missing")]
 
 
 def fetch_blobs(workspace, blobs, env):
     """Fetch in one request what a checkout with filter: blob:none left out of these."""
-    absent = absent_blobs(workspace, blobs, env)
+    absent = absent_objects(workspace, blobs, env)
     if absent:
         git_lines(workspace, "fetch", "origin", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin",
                   data="".join(f"{blob}\n" for blob in absent))
-        absent = absent_blobs(workspace, absent, env)
+        absent = absent_objects(workspace, absent, env)
     if absent:
         raise ScanError(f"{len(absent)} file versions are missing from the checkout, so the scan would not cover them.")
 
@@ -89,31 +91,39 @@ def fetch_blobs(workspace, blobs, env):
 def text_blobs(workspace, blobs, env):
     """Those that git prints as text: it calls a file binary by a zero byte in its first 8000."""
     text = []
-    with subprocess.Popen(["git", "cat-file", "--batch", "--buffer"], cwd=workspace, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE) as process:
-        with ThreadPoolExecutor(1) as writer:
-            writer.submit(lambda: (process.stdin.write("".join(f"{blob}\n" for blob in blobs).encode()), process.stdin.close()))
+    with tempfile.TemporaryFile() as names:
+        names.write("".join(f"{blob}\n" for blob in blobs).encode())
+        names.seek(0)
+        with subprocess.Popen(["git", "cat-file", "--batch", "--buffer"], cwd=workspace, env=env, stdin=names,
+                              stdout=subprocess.PIPE) as process:
             for blob in blobs:
                 header = process.stdout.readline().split()
                 if len(header) != 3 or header[1] != b"blob":
-                    process.kill()
                     raise ScanError(f"git cat-file did not give file version {blob}.")
                 left = int(header[2])
                 head = process.stdout.read(min(left, 8000))
                 left -= len(head)
-                while left:
-                    left -= len(process.stdout.read(min(left, 1 << 20)))
-                process.stdout.read(1)
+                while left and (part := process.stdout.read(min(left, 1 << 20))):
+                    left -= len(part)
+                if left or process.stdout.read(1) != b"\n":
+                    raise ScanError(f"git cat-file stopped within file version {blob}.")
                 if head and b"\0" not in head:
                     text.append(blob)
+        if process.returncode:
+            raise ScanError(f"git cat-file exited with code {process.returncode}.")
     return text
 
 
 def require_binary(workspace, types, checked_at, env):
     """Refuse a text file with the extension of a binary type, since the scan leaves its path out."""
-    if checked_at and not re.fullmatch(r"[0-9a-f]{40}", checked_at):
-        raise ScanError("binary-types-checked-at takes a full commit sha.")
-    versions = file_versions(workspace, *HISTORY, *([f"^{checked_at}"] if checked_at else []),
+    checked = checked_at.split()
+    if not all(re.fullmatch(r"[0-9a-f]{40}", commit) for commit in checked):
+        raise ScanError("binary-types-checked-at takes full commit shas.")
+    # The tip of a deleted branch is gone with its history, so it leaves nothing out.
+    gone = absent_objects(workspace, checked, env)
+    if gone:
+        print(f"Not in this checkout, so take it out of binary-types-checked-at: {', '.join(gone)}.", flush=True)
+    versions = file_versions(workspace, *HISTORY, *(f"^{commit}" for commit in checked if commit not in gone),
                              paths=[f":(icase)*.{extension}" for extension in types])
     fetch_blobs(workspace, sorted(versions), env)
     text = sorted({versions[blob] for blob in text_blobs(workspace, sorted(versions), env)})

@@ -213,7 +213,7 @@ class BinaryTypesTests(ScanCase):
 
     def commit(self, message="More"):
         self.git("add", "--all")
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--quiet", "-m", message)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--quiet", "--allow-empty", "-m", message)
 
     def test_checked_history_leaves_the_binary_types_on_the_server(self):
         self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial, binary_types="nupkg",
@@ -234,6 +234,50 @@ class BinaryTypesTests(ScanCase):
                                          "Late.NuPkg")
         self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg", checked_at=self.rev("HEAD")), (0, ""))
 
+    def test_text_version_only_a_merge_holds_is_refused(self):
+        start = self.rev("HEAD")
+        for sides in (1, 2):
+            with self.subTest(parents=sides + 1):
+                self.git("checkout", "--quiet", "-B", "trunk", start)
+                names = [f"side-{number}" for number in range(sides)]
+                for name in names:
+                    self.git("checkout", "--quiet", "-B", name, start)
+                    self.commit(name)
+                self.git("checkout", "--quiet", "trunk")
+                self.commit("Trunk")
+                self.merge(names, lambda: (self.workspace / "merged.nupkg").write_text("token = value\n"))
+                self.git("checkout", "--quiet", "-B", "side-0", "trunk")
+                self.commit("Later")
+                self.git("checkout", "--quiet", "trunk")
+                self.merge(["side-0"], (self.workspace / "merged.nupkg").unlink)
+                for name in names[1:]:
+                    self.git("branch", "--quiet", "-D", name)
+                for checked_at in ("", start):
+                    self.assert_scan_refused(
+                        self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg", checked_at=checked_at), "merged.nupkg")
+
+    def merge(self, names, change):
+        """A merge commit whose tree none of its parents holds."""
+        change()
+        self.git("add", "--all")
+        tree = subprocess.run(["git", "write-tree"], cwd=self.workspace, check=True, capture_output=True, text=True).stdout.strip()
+        parents = [part for name in ("HEAD", *names) for part in ("-p", name)]
+        made = subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit-tree", tree,
+                               *parents, "-m", "Merge"], cwd=self.workspace, check=True, capture_output=True, text=True).stdout.strip()
+        self.git("reset", "--quiet", "--hard", made)
+
+    def test_cut_off_file_version_is_refused(self):
+        fake = self.root / "fake"
+        fake.mkdir()
+        blob = "ab" * 20
+        for name, output, code in (("within the file", f"{blob} blob 9000\\nPK\\000", 0), ("before the last line end", f"{blob} blob 3\\nPK\\000", 0),
+                                   ("exit code", f"{blob} blob 3\\nPK\\000\\n", 3), ("nothing", "", 0)):
+            with self.subTest(name):
+                (fake / "git").write_text(f"#!/bin/sh\nprintf '{output}'\nexit {code}\n")
+                (fake / "git").chmod(0o755)
+                with self.assertRaisesRegex(scan.ScanError, "git cat-file"):
+                    scan.text_blobs(self.workspace, [blob], {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"})
+
     def test_symlink_of_a_binary_type_is_refused(self):
         (self.workspace / "link.nupkg").symlink_to("part-0.nupkg")
         self.commit()
@@ -251,10 +295,29 @@ class BinaryTypesTests(ScanCase):
         self.git("clone", "--quiet", "--no-checkout", "--filter=blob:none", self.workspace.as_uri(), str(clone))
         self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), workspace=clone, binary_types="nupkg"), (0, ""))
 
-    def test_unknown_checked_commit_is_refused(self):
-        for checked_at, message in (("main", "full commit sha"), ("ab" * 20, "git log failed")):
+    def test_each_checked_commit_leaves_out_its_own_history(self):
+        start = self.rev("HEAD")
+        tips = []
+        for name in ("first", "second"):
+            self.git("checkout", "--quiet", "-B", name, start)
+            (self.workspace / f"{name}.nupkg").write_text(f"token of {name}\n")
+            self.commit()
+            tips.append(self.rev("HEAD"))
+        for checked_at, found in ((start, "first.nupkg, second.nupkg"), (tips[0], "of second.nupkg,"), (tips[1], "of first.nupkg,")):
+            with self.subTest(found=found):
+                self.assert_scan_refused(self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg", checked_at=checked_at), found)
+        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg", checked_at="\n".join(tips)), (0, ""))
+
+    def test_checked_commit_outside_the_checkout_leaves_nothing_out(self):
+        (self.workspace / "late.nupkg").write_text("token = value\n")
+        self.commit()
+        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg", checked_at=self.rev("HEAD")), (0, ""))
+        self.assert_scan_refused(self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg", checked_at="ab" * 20), "late.nupkg")
+
+    def test_malformed_checked_commit_is_refused(self):
+        for checked_at in ("main", self.rev("HEAD")[:12], f"{self.rev('HEAD')} --all"):
             with self.subTest(checked_at=checked_at):
-                self.assert_scan_refused(self.run_scan(release_archive(), binary_types="nupkg", checked_at=checked_at), message)
+                self.assert_scan_refused(self.run_scan(release_archive(), binary_types="nupkg", checked_at=checked_at), "full commit shas")
 
     def test_partial_checkout_without_the_types_fails_and_scans_nothing(self):
         # The packages are not named, so their versions are absent and the scan's git log stops.

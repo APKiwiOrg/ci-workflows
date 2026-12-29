@@ -10,8 +10,8 @@ inputs:
     default: ''
   binary-types-checked-at:
     description: >-
-      Full sha of a commit whose history is known to hold only binary files of these types, such as one this action
-      passed. Later versions are fetched and checked. Without it every version is.
+      Full shas of commits whose history is known to hold only binary files of these types, such as one this action
+      passed, separated by spaces or lines. Every other version is fetched and checked.
     required: false
     default: ''
 

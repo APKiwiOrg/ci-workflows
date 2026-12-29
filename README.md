@@ -1042,8 +1042,11 @@ A history full of binary files, such as vendored packages, costs far more to dow
 `binary-types` names their extensions, and the scan leaves those files out. Gitleaks cannot read a binary file, so
 the scanned text stays the same as long as every file of a named type is binary. The action checks that. It fetches each
 version of such a file in the history and fails when one is text by git's own rule, a zero byte in its first 8,000 bytes.
-`binary-types-checked-at` names a commit up to which that is known, and only later versions are fetched. A run that passed
-proves its own commit, so move the sha there when the check starts to take long.
+`binary-types-checked-at` names the commits up to which that is known, and only other versions are fetched. The action
+takes that on trust, so name only commits a passing run has checked. The scan reads every branch, so such a run proves its
+own commit and the tips of all branches at that time. When the check starts to take long, move the sha of the main branch
+forward, and name the tip of an old branch that stays and holds many of these files. The tip of a deleted branch does
+no harm.
 The checkout can then leave all file contents out with `filter: blob:none`, and the action fetches what it scans in one
 request. That request needs the checkout's credentials, so a private repository keeps `persist-credentials` on. A
 sparse checkout has to hold `.gitleaks.toml` and `.gitleaksignore`. A file version that is missing fails the scan.
