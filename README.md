@@ -6,8 +6,8 @@ repositories. The site workflows and the osv-scan report serve the owner's priva
 one made from or synced with APKiwiOrg/site-template.
 
 Every reusable workflow here runs on a GitHub-hosted runner, or on the paid ephemeral runner a private
-caller's [runner class](#runner-classes) names, never a self-hosted one. The org's self-hosted runners are the
-dev Mac, and this repository is public. An action runs on its caller's runner. The
+caller's [runner class](#runner-classes) names, never a self-hosted one, because
+this repository is public. An action runs on its caller's runner. The
 [actions](#actions) give any repository's CI the [stage names](#stage-names) below, one verdict and one
 summary.
 

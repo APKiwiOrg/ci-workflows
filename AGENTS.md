@@ -10,7 +10,7 @@ This file holds the rules for changing them.
 - Every job runs on a GitHub-hosted runner, pinned to an explicit image (`ubuntu-26.04`), never
   `ubuntu-latest` and never self-hosted. A hosted job of seconds takes `ubuntu-slim`, which costs a private
   caller least and has no versioned name. The repository is public, so a pull request could run code on a
-  self-hosted runner, and the org's self-hosted runners are the dev Mac. The one exception is a reusable
+  self-hosted runner. The one exception is a reusable
   workflow job whose runs-on reads a runner class from the caller, `${{ vars.CI_RUNNER_<CLASS> || '<hosted image>' }}`.
   Its workflow has a runner check that accepts only an empty value, `ubuntu-slim`, an `ubuntu-N.N` image or a
   packed provider label from a private caller. The check runs in a hosted job, or as the first step of the first
