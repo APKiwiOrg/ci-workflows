@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import os
@@ -42,13 +43,11 @@ class ScanError(Exception):
     pass
 
 
-def scanned_paths(binary_types):
-    types = binary_types.split()
-    for extension in types:
+def named_types(binary_types):
+    for extension in binary_types.split():
         if not re.fullmatch(r"[a-z0-9]+", extension):
             raise ScanError(f"binary-types takes lowercase file extensions without a dot, not {extension!r}.")
-    # Gitleaks splits its log options at spaces, so no path holds one.
-    return [".", *(f":(exclude,icase)*.{extension}" for extension in types)] if types else []
+    return binary_types.split()
 
 
 def git_lines(workspace, *args, data=None, env=None):
@@ -58,16 +57,26 @@ def git_lines(workspace, *args, data=None, env=None):
     return result.stdout.splitlines()
 
 
+def file_versions(workspace, *revisions, paths):
+    """The path of every file version in the history, by its blob, deleted ones included."""
+    versions = {}
+    for line in git_lines(workspace, "log", *revisions, "--raw", "--no-abbrev", "--no-renames", "--format=", "--", *paths):
+        change, _, path = line.partition("\t")
+        old_mode, new_mode, old, new = change.lstrip(":").split()[:4]
+        for mode, blob in ((old_mode, old), (new_mode, new)):
+            # A submodule's commit belongs to another repository.
+            if blob.strip("0") and mode != "160000":
+                versions[blob] = path
+    return versions
+
+
 def absent_blobs(workspace, blobs, env):
     listed = git_lines(workspace, "cat-file", "--batch-check", data="".join(f"{blob}\n" for blob in blobs), env=env)
     return [line.split()[0] for line in listed if line.endswith(" missing")]
 
 
-def fetch_scanned_blobs(workspace, paths, env):
-    """Fetch in one request what a checkout with filter: blob:none left out and the scan reads."""
-    # Deleted versions too: git log compares them with the new files to find renames, though the scan leaves them out.
-    raw = git_lines(workspace, "log", *HISTORY, "--raw", "--no-abbrev", "--no-renames", "--format=", "--", *paths)
-    blobs = sorted({blob for line in raw for blob in line.split()[2:4] if blob.strip("0")})
+def fetch_blobs(workspace, blobs, env):
+    """Fetch in one request what a checkout with filter: blob:none left out of these."""
     absent = absent_blobs(workspace, blobs, env)
     if absent:
         git_lines(workspace, "fetch", "origin", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin",
@@ -75,6 +84,43 @@ def fetch_scanned_blobs(workspace, paths, env):
         absent = absent_blobs(workspace, absent, env)
     if absent:
         raise ScanError(f"{len(absent)} file versions are missing from the checkout, so the scan would not cover them.")
+
+
+def text_blobs(workspace, blobs, env):
+    """Those that git prints as text: it calls a file binary by a zero byte in its first 8000."""
+    text = []
+    with subprocess.Popen(["git", "cat-file", "--batch", "--buffer"], cwd=workspace, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as process:
+        with ThreadPoolExecutor(1) as writer:
+            writer.submit(lambda: (process.stdin.write("".join(f"{blob}\n" for blob in blobs).encode()), process.stdin.close()))
+            for blob in blobs:
+                header = process.stdout.readline().split()
+                if len(header) != 3 or header[1] != b"blob":
+                    process.kill()
+                    raise ScanError(f"git cat-file did not give file version {blob}.")
+                left = int(header[2])
+                head = process.stdout.read(min(left, 8000))
+                left -= len(head)
+                while left:
+                    left -= len(process.stdout.read(min(left, 1 << 20)))
+                process.stdout.read(1)
+                if head and b"\0" not in head:
+                    text.append(blob)
+    return text
+
+
+def require_binary(workspace, types, checked_at, env):
+    """Refuse a text file with the extension of a binary type, since the scan leaves its path out."""
+    if checked_at and not re.fullmatch(r"[0-9a-f]{40}", checked_at):
+        raise ScanError("binary-types-checked-at takes a full commit sha.")
+    versions = file_versions(workspace, *HISTORY, *([f"^{checked_at}"] if checked_at else []),
+                             paths=[f":(icase)*.{extension}" for extension in types])
+    fetch_blobs(workspace, sorted(versions), env)
+    text = sorted({versions[blob] for blob in text_blobs(workspace, sorted(versions), env)})
+    if text:
+        raise ScanError(f"The scan leaves out the type of {', '.join(text[:5])}, but the history holds a text version. Give the "
+                        "file another extension and take that version out of the branch, or take the type out of binary-types.")
+    print(f"Checked {len(versions)} versions of files the scan leaves out. Each is binary.", flush=True)
 
 
 def require_full_checkout(workspace):
@@ -150,11 +196,11 @@ def extract_binary(archive, binary):
     binary.chmod(0o755)
 
 
-def main(workspace=None, *, binary_types="", download=download_archive, checksums=CHECKSUMS):
+def main(workspace=None, *, binary_types="", checked_at="", download=download_archive, checksums=CHECKSUMS):
     workspace = Path.cwd() if workspace is None else workspace.resolve()
     try:
         require_full_checkout(workspace)
-        paths = scanned_paths(binary_types)
+        types = named_types(binary_types)
         asset = platform_asset(platform.system(), platform.machine())
         temp_root = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve()
         if temp_root == workspace or workspace in temp_root.parents:
@@ -176,8 +222,12 @@ def main(workspace=None, *, binary_types="", download=download_archive, checksum
             scan_env = {**env, "PATH": f"{recorder.parent}{os.pathsep}{env.get('PATH', os.defpath)}",
                         "REAL_GIT": shutil.which("git") or "git", "GIT_LOG_EXITS": str(exits)}
             options = []
-            if paths:
-                fetch_scanned_blobs(workspace, paths, env)
+            if types:
+                require_binary(workspace, types, checked_at, env)
+                # Gitleaks splits its log options at spaces, so no path holds one.
+                paths = [".", *(f":(exclude,icase)*.{extension}" for extension in types)]
+                # Deleted versions too: git log compares them with the new files to find renames.
+                fetch_blobs(workspace, sorted(file_versions(workspace, *HISTORY, paths=paths)), env)
                 options = ["--log-opts", " ".join([*LOG_OPTIONS, "--", *paths])]
             result = subprocess.run([str(binary), "git", "--redact", "--no-banner", "--verbose",
                                      "--exit-code", str(LEAKS_FOUND), *options, "."], cwd=workspace, env=scan_env)
@@ -205,4 +255,4 @@ def refuse(message):
 
 
 if __name__ == "__main__":
-    sys.exit(main(binary_types=os.environ.get("BINARY_TYPES", "")))
+    sys.exit(main(binary_types=os.environ.get("BINARY_TYPES", ""), checked_at=os.environ.get("BINARY_TYPES_CHECKED_AT", "")))

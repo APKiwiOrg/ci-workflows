@@ -72,7 +72,7 @@ class ScanCase(unittest.TestCase):
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.workspace, check=True, capture_output=True, text=True)
 
-    def run_scan(self, body, *, workspace=None, digest=None, download=None, binary_types=""):
+    def run_scan(self, body, *, workspace=None, digest=None, download=None, binary_types="", checked_at=""):
         if download is None:
             download = Mock(side_effect=lambda asset, archive: archive.write_bytes(body))
         if digest is None:
@@ -80,7 +80,7 @@ class ScanCase(unittest.TestCase):
         errors = io.StringIO()
         with patch.object(scan.platform, "system", return_value="Linux"), \
                 patch.object(scan.platform, "machine", return_value="x86_64"), contextlib.redirect_stderr(errors):
-            status = scan.main(workspace or self.workspace, binary_types=binary_types, download=download,
+            status = scan.main(workspace or self.workspace, binary_types=binary_types, checked_at=checked_at, download=download,
                                checksums={"linux_x64": digest})
         self.assertEqual(list(self.runner.iterdir()), [])
         return status, errors.getvalue()
@@ -208,11 +208,53 @@ class BinaryTypesTests(ScanCase):
         self.assertEqual(self.text_of_patch(), full)
         self.assertNotIn("nupkg", self.patch_file.read_text(errors="replace").lower())
 
-    def test_partial_checkout_leaves_the_binary_types_on_the_server(self):
-        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial, binary_types="nupkg"), (0, ""))
+    def rev(self, name):
+        return subprocess.run(["git", "rev-parse", name], cwd=self.workspace, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, message="More"):
+        self.git("add", "--all")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--quiet", "-m", message)
+
+    def test_checked_history_leaves_the_binary_types_on_the_server(self):
+        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial, binary_types="nupkg",
+                                       checked_at=self.rev("HEAD")), (0, ""))
         here = subprocess.run(["git", "cat-file", "--batch-check", "--batch-all-objects"], cwd=self.partial, check=True,
                               capture_output=True, text=True).stdout
         self.assertEqual(sum(" blob " in line for line in here.splitlines()), 5)
+
+    def test_text_version_of_a_binary_type_is_refused_after_its_deletion(self):
+        before = self.rev("HEAD")
+        (self.workspace / "Late.NuPkg").write_text("token = value\n")
+        self.commit()
+        (self.workspace / "Late.NuPkg").unlink()
+        self.commit()
+        for checked_at in ("", before):
+            with self.subTest(checked_at=checked_at):
+                self.assert_scan_refused(self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg", checked_at=checked_at),
+                                         "Late.NuPkg")
+        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg", checked_at=self.rev("HEAD")), (0, ""))
+
+    def test_symlink_of_a_binary_type_is_refused(self):
+        (self.workspace / "link.nupkg").symlink_to("part-0.nupkg")
+        self.commit()
+        self.assert_scan_refused(self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg"), "link.nupkg")
+
+    def test_empty_file_of_a_binary_type_passes(self):
+        (self.workspace / "empty.nupkg").write_bytes(b"")
+        self.commit()
+        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), binary_types="nupkg"), (0, ""))
+
+    def test_submodule_is_not_taken_for_a_file(self):
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{'ab' * 20},module")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--quiet", "-m", "Add a submodule")
+        clone = self.root / "with-module"
+        self.git("clone", "--quiet", "--no-checkout", "--filter=blob:none", self.workspace.as_uri(), str(clone))
+        self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), workspace=clone, binary_types="nupkg"), (0, ""))
+
+    def test_unknown_checked_commit_is_refused(self):
+        for checked_at, message in (("main", "full commit sha"), ("ab" * 20, "git log failed")):
+            with self.subTest(checked_at=checked_at):
+                self.assert_scan_refused(self.run_scan(release_archive(), binary_types="nupkg", checked_at=checked_at), message)
 
     def test_partial_checkout_without_the_types_fails_and_scans_nothing(self):
         # The packages are not named, so their versions are absent and the scan's git log stops.

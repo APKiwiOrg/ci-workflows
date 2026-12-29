@@ -8,6 +8,12 @@ inputs:
       always binary, which gitleaks cannot read. With them the checkout can use filter blob:none.
     required: false
     default: ''
+  binary-types-checked-at:
+    description: >-
+      Full sha of a commit whose history is known to hold only binary files of these types, such as one this action
+      passed. Later versions are fetched and checked. Without it every version is.
+    required: false
+    default: ''
 
 # The calling job checks out with fetch-depth: 0 and needs only contents: read.
 runs:
@@ -16,4 +22,5 @@ runs:
     - shell: bash
       env:
         BINARY_TYPES: ${{ inputs.binary-types }}
+        BINARY_TYPES_CHECKED_AT: ${{ inputs.binary-types-checked-at }}
       run: python3 "$GITHUB_ACTION_PATH/scan.py"

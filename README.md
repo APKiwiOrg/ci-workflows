@@ -1040,7 +1040,10 @@ path.
 
 A history full of binary files, such as vendored packages, costs far more to download and to read than its text.
 `binary-types` names their extensions, and the scan leaves those files out. Gitleaks cannot read a binary file, so
-the scanned text stays the same as long as every file of a named type is binary. Check that in the repository's own CI.
+the scanned text stays the same as long as every file of a named type is binary. The action checks that. It fetches each
+version of such a file in the history and fails when one is text by git's own rule, a zero byte in its first 8,000 bytes.
+`binary-types-checked-at` names a commit up to which that is known, and only later versions are fetched. A run that passed
+proves its own commit, so move the sha there when the check starts to take long.
 The checkout can then leave all file contents out with `filter: blob:none`, and the action fetches what it scans in one
 request. That request needs the checkout's credentials, so a private repository keeps `persist-credentials` on. A
 sparse checkout has to hold `.gitleaks.toml` and `.gitleaksignore`. A file version that is missing fails the scan.
@@ -1057,6 +1060,7 @@ sparse checkout has to hold `.gitleaks.toml` and `.gitleaksignore`. A file versi
     - uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@<full commit sha>
       with:
         binary-types: nupkg snupkg png
+        binary-types-checked-at: <full commit sha>
 ```
 
 ```yaml
