@@ -194,6 +194,8 @@ class BinaryTypesTests(ScanCase):
         self.git(*identity, "commit", "--quiet", "-m", "Move the notes")
         self.git("config", "uploadpack.allowFilter", "true")
         self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        # GitHub answers from reachability bitmaps, and then leaves out each file of a commit the client says it has.
+        self.git("repack", "-a", "-d", "-b", "--quiet")
         self.partial = self.root / "partial"
         self.git("clone", "--quiet", "--no-checkout", "--filter=blob:none", self.workspace.as_uri(), str(self.partial))
 
