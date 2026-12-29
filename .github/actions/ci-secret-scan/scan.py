@@ -52,7 +52,8 @@ def named_types(binary_types):
 def git_lines(workspace, *args, data=None, env=None):
     result = subprocess.run(["git", *args], cwd=workspace, input=data, capture_output=True, text=True, env=env)
     if result.returncode:
-        raise ScanError(f"git {args[0]} failed: {' '.join(result.stderr.split())[-300:]}")
+        command = args[2] if args[0] == "-c" else args[0]
+        raise ScanError(f"git {command} failed: {' '.join(result.stderr.split())[-300:]}")
     return result.stdout.splitlines()
 
 
@@ -81,8 +82,9 @@ def fetch_blobs(workspace, blobs, env):
     """Fetch in one request what a checkout with filter: blob:none left out of these."""
     absent = absent_objects(workspace, blobs, env)
     if absent:
-        git_lines(workspace, "fetch", "origin", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin",
-                  data="".join(f"{blob}\n" for blob in absent))
+        # Without this option git tells the server which commits it has, and the server may then leave out their files.
+        git_lines(workspace, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "origin", "--no-tags", "--no-write-fetch-head",
+                  "--filter=blob:none", "--stdin", data="".join(f"{blob}\n" for blob in absent))
         absent = absent_objects(workspace, absent, env)
     if absent:
         raise ScanError(f"{len(absent)} file versions are missing from the checkout, so the scan would not cover them.")
