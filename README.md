@@ -1028,7 +1028,8 @@ missing, unreadable or non-regular binary means the archive must be verified.
 
 Gitleaks runs with a findings exit code of its own, since it also exits 1 on its own errors such as an
 unreadable config. Findings fail the job with the advice below, and any other gitleaks exit code fails it
-with that code and points to the scan output.
+with that code and points to the scan output. Gitleaks 8.30.1 only logs an error of the `git log` it reads from and
+still exits 0, so the action keeps that command's exit code and fails unless it ended with 0.
 
 Gitleaks reads `.gitleaks.toml` and `.gitleaksignore` from the repository root. Rotate real secrets, then put
 the fingerprint of each historical finding of the dead secret in `.gitleaksignore`. For a proven false

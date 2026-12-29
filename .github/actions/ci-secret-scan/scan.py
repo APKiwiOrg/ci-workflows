@@ -26,7 +26,16 @@ CHECKSUMS = {
 
 
 # What gitleaks itself passes to git log when it gets no options.
-LOG_OPTIONS = ["--full-history", "--all", "--diff-filter=tuxdb"]
+HISTORY = ["--full-history", "--all"]
+LOG_OPTIONS = [*HISTORY, "--diff-filter=tuxdb"]
+# Gitleaks 8.30.1 writes git's errors to its log and still exits 0, so this stands in for git and keeps the exit codes
+# of git log.
+RECORDING_GIT = """#!/bin/sh
+"$REAL_GIT" "$@"
+status=$?
+case " $* " in *" log "*) echo "$status" >>"$GIT_LOG_EXITS" ;; esac
+exit "$status"
+"""
 
 
 class ScanError(Exception):
@@ -56,7 +65,8 @@ def absent_blobs(workspace, blobs, env):
 
 def fetch_scanned_blobs(workspace, paths, env):
     """Fetch in one request what a checkout with filter: blob:none left out and the scan reads."""
-    raw = git_lines(workspace, "log", *LOG_OPTIONS, "--raw", "--no-abbrev", "--no-renames", "--format=", "--", *paths)
+    # Deleted versions too: git log compares them with the new files to find renames, though the scan leaves them out.
+    raw = git_lines(workspace, "log", *HISTORY, "--raw", "--no-abbrev", "--no-renames", "--format=", "--", *paths)
     blobs = sorted({blob for line in raw for blob in line.split()[2:4] if blob.strip("0")})
     absent = absent_blobs(workspace, blobs, env)
     if absent:
@@ -158,18 +168,29 @@ def main(workspace=None, *, binary_types="", download=download_archive, checksum
             extract_binary(archive, binary)
             # A file version that is missing after all fails the scan, where git would fetch each one by itself.
             env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+            exits = Path(directory) / "git-log-exits"
+            recorder = Path(directory) / "bin/git"
+            recorder.parent.mkdir()
+            recorder.write_text(RECORDING_GIT)
+            recorder.chmod(0o755)
+            scan_env = {**env, "PATH": f"{recorder.parent}{os.pathsep}{env.get('PATH', os.defpath)}",
+                        "REAL_GIT": shutil.which("git") or "git", "GIT_LOG_EXITS": str(exits)}
             options = []
             if paths:
                 fetch_scanned_blobs(workspace, paths, env)
                 options = ["--log-opts", " ".join([*LOG_OPTIONS, "--", *paths])]
             result = subprocess.run([str(binary), "git", "--redact", "--no-banner", "--verbose",
-                                     "--exit-code", str(LEAKS_FOUND), *options, "."], cwd=workspace, env=env)
+                                     "--exit-code", str(LEAKS_FOUND), *options, "."], cwd=workspace, env=scan_env)
             if result.returncode == LEAKS_FOUND:
                 raise ScanError("Gitleaks found secrets. Rotate any real secret. For a proven false positive, add "
                                 "gitleaks:allow inline or put its exact historical fingerprint in .gitleaksignore. "
                                 "Never ignore a whole path.")
             if result.returncode != 0:
                 raise ScanError(f"Gitleaks exited with code {result.returncode}. Check the scan output for the failure.")
+            ended = exits.read_text().split() if exits.exists() else []
+            if not ended or set(ended) != {"0"}:
+                raise ScanError(f"Gitleaks did not read the whole history: git log exited with {', '.join(ended) or 'nothing'}. "
+                                "Check the git errors in the scan output.")
     except OSError as error:
         return refuse(f"Could not run the secret scan ({error}). Check Git and the runner's temporary storage.")
     except ScanError as error:

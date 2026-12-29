@@ -20,7 +20,11 @@ scan = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(scan)
 
 
-def release_archive(binary=b"#!/bin/sh\nexit 0\n", member_type=tarfile.REGTYPE):
+# Gitleaks runs git log itself, writes git's errors to its own log and still exits 0.
+CLEAN_SCANNER = b"#!/bin/sh\ngit -C . log -p -U0 >/dev/null\nexit 0\n"
+
+
+def release_archive(binary=CLEAN_SCANNER, member_type=tarfile.REGTYPE):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
         other = tarfile.TarInfo("other")
@@ -105,7 +109,7 @@ class CheckoutScanTests(ScanCase):
         download.assert_not_called()
 
     def test_checksum_mismatch_is_refused_before_opening_archive(self):
-        body = release_archive(b"#!/bin/sh\ntouch scanner-ran\n")
+        body = release_archive(CLEAN_SCANNER.replace(b"exit 0", b"touch scanner-ran"))
         actual = hashlib.sha256(body).hexdigest()
         wrong = "0" * 64
         marker = self.workspace / "scanner-ran"
@@ -133,6 +137,20 @@ class CheckoutScanTests(ScanCase):
         self.assert_scan_refused(result, "code 1")
         self.assertNotIn("Rotate", result[1])
 
+    def test_history_git_could_not_read_is_refused_though_gitleaks_passes(self):
+        blob = self.workspace / "notes.txt"
+        blob.write_text("text\n")
+        self.git("add", "--all")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--quiet", "-m", "Notes")
+        self.assertEqual(self.run_scan(release_archive()), (0, ""))
+        name = subprocess.run(["git", "rev-parse", "HEAD:notes.txt"], cwd=self.workspace, check=True, capture_output=True,
+                              text=True).stdout.strip()
+        (self.workspace / ".git/objects" / name[:2] / name[2:]).unlink()
+        self.assert_scan_refused(self.run_scan(release_archive()), "did not read the whole history")
+
+    def test_scanner_that_reads_no_history_is_refused(self):
+        self.assert_scan_refused(self.run_scan(release_archive(b"#!/bin/sh\nexit 0\n")), "did not read the whole history")
+
 
 # Stands in for gitleaks: runs the git log it would and keeps the patch.
 LOG_SCANNER = b"""#!/bin/sh
@@ -142,7 +160,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 set -f
-exec git log -p -U0 $options >"$SCANNED_PATCH"
+git -C . log -p -U0 $options >"$SCANNED_PATCH"
+exit 0
 """
 
 
@@ -160,9 +179,19 @@ class BinaryTypesTests(ScanCase):
             (self.workspace / f"part-{number}.nupkg").write_bytes(b"PK\0part" + bytes([number]) * 50)
             self.git("add", "--all")
             self.git(*identity, "commit", "--quiet", "-m", f"Change {number}")
-        (self.workspace / "notes.txt").unlink()
+        # Only the merge holds this version, and git log prints no merge. Git still reads it when the file goes, to see
+        # whether the new file is the old one under another name.
+        self.git("checkout", "--quiet", "-b", "other", "HEAD~1")
+        self.git(*identity, "commit", "--quiet", "--allow-empty", "-m", "Other work")
+        self.git("checkout", "--quiet", "-")
+        self.git(*identity, "merge", "--quiet", "--no-commit", "--no-ff", "--strategy=ours", "other")
+        (self.workspace / "notes.txt").write_text("text of the merge\n" * 5)
         self.git("add", "--all")
-        self.git(*identity, "commit", "--quiet", "-m", "Remove the notes")
+        self.git(*identity, "commit", "--quiet", "--allow-empty", "-m", "Merge side")
+        (self.workspace / "notes.txt").unlink()
+        (self.workspace / "moved.txt").write_text("text of the merge\n" * 5 + "and more text\n")
+        self.git("add", "--all")
+        self.git(*identity, "commit", "--quiet", "-m", "Move the notes")
         self.git("config", "uploadpack.allowFilter", "true")
         self.git("config", "uploadpack.allowAnySHA1InWant", "true")
         self.partial = self.root / "partial"
@@ -174,7 +203,7 @@ class BinaryTypesTests(ScanCase):
     def test_partial_checkout_scans_the_same_text_as_a_full_one(self):
         self.assertEqual(self.run_scan(release_archive(LOG_SCANNER)), (0, ""))
         full = self.text_of_patch()
-        self.assertEqual(len(full), 5)
+        self.assertGreaterEqual(len(full), 6)
         self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial, binary_types="png nupkg"), (0, ""))
         self.assertEqual(self.text_of_patch(), full)
         self.assertNotIn("nupkg", self.patch_file.read_text(errors="replace").lower())
@@ -183,11 +212,11 @@ class BinaryTypesTests(ScanCase):
         self.assertEqual(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial, binary_types="nupkg"), (0, ""))
         here = subprocess.run(["git", "cat-file", "--batch-check", "--batch-all-objects"], cwd=self.partial, check=True,
                               capture_output=True, text=True).stdout
-        self.assertEqual(sum(" blob " in line for line in here.splitlines()), 3)
+        self.assertEqual(sum(" blob " in line for line in here.splitlines()), 5)
 
     def test_partial_checkout_without_the_types_fails_and_scans_nothing(self):
         # The packages are not named, so their versions are absent and the scan's git log stops.
-        self.assert_scan_refused(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial), "code 128")
+        self.assert_scan_refused(self.run_scan(release_archive(LOG_SCANNER), workspace=self.partial), "did not read the whole history")
 
     def test_blobs_the_server_does_not_give_are_refused(self):
         self.git("config", "uploadpack.allowAnySHA1InWant", "false")
