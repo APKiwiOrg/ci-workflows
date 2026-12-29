@@ -1028,7 +1028,8 @@ missing, unreadable or non-regular binary means the archive must be verified.
 
 Gitleaks runs with a findings exit code of its own, since it also exits 1 on its own errors such as an
 unreadable config. Findings fail the job with the advice below, and any other gitleaks exit code fails it
-with that code and points to the scan output.
+with that code and points to the scan output. Gitleaks 8.30.1 only logs an error of the `git log` it reads from and
+still exits 0, so the action keeps that command's exit code and fails unless it ended with 0.
 
 Gitleaks reads `.gitleaks.toml` and `.gitleaksignore` from the repository root. Rotate real secrets, then put
 the fingerprint of each historical finding of the dead secret in `.gitleaksignore`. For a proven false
@@ -1036,6 +1037,34 @@ positive, add `gitleaks:allow` inline on the affected line or put the exact fing
 finding in `.gitleaksignore`. A generated file whose values a rule misreads, such as a lock of SHA-256 file
 hashes, gets an allowlist in `.gitleaks.toml` for that value shape in that one file. Never ignore a whole
 path.
+
+A history full of binary files, such as vendored packages, costs far more to download and to read than its text.
+`binary-types` names their extensions, and the scan leaves those files out. Gitleaks cannot read a binary file, so
+the scanned text stays the same as long as every file of a named type is binary. The action checks that. It fetches each
+version of such a file in the history and fails when one is text by git's own rule, a zero byte in its first 8,000 bytes.
+`binary-types-checked-at` names the commits up to which that is known, and only other versions are fetched. The action
+takes that on trust, so name only commits a passing run has checked. The scan reads every branch, so such a run proves its
+own commit and the tips of all branches at that time. When the check starts to take long, move the sha of the main branch
+forward, and name the tip of an old branch that stays and holds many of these files. The tip of a deleted branch does
+no harm.
+The checkout can then leave all file contents out with `filter: blob:none`, and the action fetches what it scans in one
+request. That request needs the checkout's credentials, so a private repository keeps `persist-credentials` on. A
+sparse checkout has to hold `.gitleaks.toml` and `.gitleaksignore`. A file version that is missing fails the scan.
+
+```yaml
+    - uses: actions/checkout@<full commit sha>
+      with:
+        fetch-depth: 0
+        filter: blob:none
+        sparse-checkout: |
+          .gitleaks.toml
+          .gitleaksignore
+        sparse-checkout-cone-mode: false
+    - uses: APKiwiOrg/ci-workflows/.github/actions/ci-secret-scan@<full commit sha>
+      with:
+        binary-types: nupkg snupkg png
+        binary-types-checked-at: <full commit sha>
+```
 
 ```yaml
 test-secrets:

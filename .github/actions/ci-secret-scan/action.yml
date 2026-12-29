@@ -1,9 +1,26 @@
 name: ci-secret-scan
 description: Scan the repository's Git history for secrets with gitleaks.
 
+inputs:
+  binary-types:
+    description: >-
+      File extensions the scan leaves out, lowercase, without a dot and separated by spaces. Only for types that are
+      always binary, which gitleaks cannot read. With them the checkout can use filter blob:none.
+    required: false
+    default: ''
+  binary-types-checked-at:
+    description: >-
+      Full shas of commits whose history is known to hold only binary files of these types, such as one this action
+      passed, separated by spaces or lines. Every other version is fetched and checked.
+    required: false
+    default: ''
+
 # The calling job checks out with fetch-depth: 0 and needs only contents: read.
 runs:
   using: composite
   steps:
     - shell: bash
+      env:
+        BINARY_TYPES: ${{ inputs.binary-types }}
+        BINARY_TYPES_CHECKED_AT: ${{ inputs.binary-types-checked-at }}
       run: python3 "$GITHUB_ACTION_PATH/scan.py"
