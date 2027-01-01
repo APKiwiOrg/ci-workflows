@@ -142,9 +142,20 @@ describe('the steps are wired', () => {
     assert.deepEqual(inputs, { name: 'browser-tests-${{ github.run_attempt }}', 'retention-days': '7', 'if-no-files-found': 'ignore' })
   })
 
+  test('the instruction check waits for Node setup in the caller', () => {
+    assert.match(step('node').uses, /^actions\/setup-node@/u)
+    assert.equal(step('node').with['node-version-file'], '.nvmrc')
+    assert.equal(step('node').if, undefined)
+    const { ran } = follow({ failing: ['node'] })
+    assert.ok(!ran.includes('instructions'))
+    assert.ok(ran.includes('dashes'))
+    assert.equal(ran.at(-1), 'verdict')
+  })
+
   test('the instruction checks of this repository run for every PR and only main pushes', () => {
     const own = readFileSync(new URL('../../.github/workflows/agent-instructions.yml', import.meta.url), 'utf8')
     assert.equal(own.match(/^on:\n([\s\S]*?)^concurrency:/mu)?.[1].trimEnd(), '  push:\n    branches: [main]\n  pull_request:')
+    assert.match(own, /uses: actions\/setup-node@[^\n]+\n        with:\n          node-version: '22'\n      - run: sh scripts\/check-agent-instructions\.sh --tree/u)
     assert.match(own, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/u)
   })
 })

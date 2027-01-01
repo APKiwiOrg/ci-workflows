@@ -352,7 +352,9 @@ checkout are refused. Names with spaces or leading hyphens remain single path ar
 It also supplies the npm scripts `lint`, `typecheck`,
 `test`, `build` and `test:e2e`, plus `check:theme` when `has-theme` is true, and the convention checks `scripts/check-dashes.sh`,
 `scripts/check-prose.sh`, `scripts/check-scratch.sh` and `scripts/check-agent-instructions.sh`, each run with
-`--tree`. A synced site carries `site-template.lock.json`, and the action then runs its
+`--tree`. The instruction check verifies the root files' combined size, the Claude import, the Routing table, its
+targets and the links to topic docs. It runs after Node is set up from the site's `.nvmrc`, which must select
+Node.js 22 or newer. A synced site carries `site-template.lock.json`, and the action then runs its
 `scripts/check-site-template.mjs`, which fails when a template-managed file differs from the lock. A
 repository with no lock prints one skip line instead. The site stage runs every `scripts/tests/*.test.sh` and fails
 when there is none. It also requires `scripts/side-by-side.mjs`, with its exports `machineCores` and `runSteps`. When an `api/` directory exists, it is an npm package with `typecheck` and `test` scripts.

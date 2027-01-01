@@ -1,6 +1,6 @@
 #!/bin/sh
-# pre-commit: scan staged secrets with gitleaks (required on macOS), keep root agent instructions
-# under budget, ban em/en-dashes in staged .md/.ts/.tsx
+# pre-commit: scan staged secrets with gitleaks (required on macOS), check root agent instructions,
+# ban em/en-dashes in staged .md/.ts/.tsx
 # additions (scripts/check-dashes.sh), ban prose semicolons in staged .md additions
 # (scripts/check-prose.sh), enforce the version<->changelog coupling, and block re-creating the
 # retired backlog files.
@@ -18,7 +18,6 @@ else
   echo "pre-commit: warning: gitleaks is unavailable. CI runs the full scan." >&2
 fi
 
-# Keep always-loaded project instructions below the runtime loading budget.
 if [ -f scripts/check-agent-instructions.sh ]; then
   if ! sh scripts/check-agent-instructions.sh; then
     fail=1

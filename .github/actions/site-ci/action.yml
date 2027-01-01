@@ -110,9 +110,9 @@ runs:
       shell: bash
       run: sh scripts/check-scratch.sh --tree
 
-    - name: 'Test: agent instruction budget'
+    - name: 'Test: agent instructions'
       id: instructions
-      if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.node.outcome == 'success' }}
       shell: bash
       run: sh scripts/check-agent-instructions.sh --tree
 

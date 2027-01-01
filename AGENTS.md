@@ -2,8 +2,17 @@
 
 This public repository holds reusable GitHub Actions workflows and composite actions. APKiwiOrg
 repositories call the stress workflow. The site workflows have callers in the owner's private site
-repositories, across more than one organisation, as listed below. The README says how to call each one.
+repositories, across more than one organisation, as listed below.
 This file holds the rules for changing them.
+
+## Routing
+
+| Task | Go To |
+| --- | --- |
+| Call a reusable workflow or action | [README.md](README.md) |
+| Edit a reusable workflow | `.github/workflows` |
+| Edit a composite action | `.github/actions` |
+| Verify a workflow or action change | `scripts/tests`, `.github/ci-scope.txt` |
 
 ## Rules
 
